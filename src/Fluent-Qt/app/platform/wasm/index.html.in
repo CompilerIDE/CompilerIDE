@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en" data-fluent-qt-loaded="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Fluent-Qt C++ Web Gallery</title>
+  <link rel="icon" type="image/png" href="app-icon.png?v=@FLUENT_QT_GALLERY_ICON_HASH@">
+  <script>
+    document.documentElement.dataset.fluentQtLoadStartedAt = String(Date.now());
+    const componentParameters = new URLSearchParams(window.location.search);
+    window.fluentQtComponentPreview = componentParameters.get('preview') === 'component';
+    window.fluentQtStudioPreview = componentParameters.get('studio') === '1';
+    window.fluentQtInteractivePlayground = componentParameters.get('playground') === 'interactive';
+    document.documentElement.dataset.fluentQtInteractivePlayground = String(window.fluentQtInteractivePlayground);
+    document.documentElement.dataset.fluentQtComponentPreview = String(window.fluentQtComponentPreview);
+    document.documentElement.dataset.fluentQtStudioPreview = String(window.fluentQtStudioPreview);
+    window.fluentQtComponentRequest = {
+      route: componentParameters.get('route') || '',
+      sample: componentParameters.get('sample') || '',
+      state: componentParameters.get('state') || ''
+    };
+    window.fluentQtEmbedded = (() => {
+      const embedded = new URLSearchParams(window.location.search).get('embed') === 'site';
+      document.documentElement.dataset.fluentQtEmbedded = String(embedded);
+      return embedded;
+    })();
+    window.fluentQtHostTheme = (() => {
+      const normalizeTheme = value =>
+        value === 'light' || value === 'dark' || value === 'high-contrast'
+          ? value
+          : null;
+      const requested = new URLSearchParams(window.location.search).get('host-theme');
+      const forcedColors = window.matchMedia('(forced-colors: active)');
+      const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+      const normalizedRequest = normalizeTheme(requested);
+      window.fluentQtHostThemeFollowsSystem = normalizedRequest === null;
+      window.fluentQtHostThemePreference = normalizedRequest
+        || (systemDark.matches ? 'dark' : 'light');
+      window.fluentQtHostThemeMedia = { forcedColors, systemDark };
+      const theme = forcedColors.matches
+        ? 'high-contrast'
+        : window.fluentQtHostThemePreference;
+      document.documentElement.dataset.fluentQtTheme = theme;
+      document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+      return theme;
+    })();
+    // Qt 6.9's WebAssembly platform reads window.devicePixelRatio directly
+    // when sizing the QWidget backing store. Preserve native detail by default;
+    // lower resolution is an explicit choice via ?render-scale=adaptive or a
+    // numeric scale, never an automatic cost of enabling 3D.
+    window.fluentQtRenderProfile = (() => {
+      const params = new URLSearchParams(window.location.search);
+      const nativeDpr = Number(window.devicePixelRatio) || 1;
+      const requested = params.get('render-scale');
+      const numeric = Number(requested);
+      const fixedMode = Number.isFinite(numeric) && numeric > 0;
+      const nativeMode = requested !== 'adaptive' && !fixedMode;
+      const pixelBudget = 1600000;
+      const viewportPixels = Math.max(1, window.innerWidth * window.innerHeight);
+      const adaptiveDpr = Math.max(1, Math.floor(
+        Math.min(1.25, Math.sqrt(pixelBudget / viewportPixels)) * 20
+      ) / 20);
+      const requestedDpr = fixedMode
+        ? numeric
+        : adaptiveDpr;
+      const targetDpr = nativeMode
+        ? nativeDpr
+        : Math.min(nativeDpr, Math.max(1, requestedDpr));
+
+      if (targetDpr < nativeDpr) {
+        try {
+          Object.defineProperty(window, 'devicePixelRatio', {
+            configurable: true,
+            get: () => targetDpr
+          });
+        } catch (error) {
+          console.warn('Could not cap WebAssembly render scale', error);
+        }
+      }
+
+      const effectiveDpr = Number(window.devicePixelRatio) || nativeDpr;
+      const mode = effectiveDpr < nativeDpr ? 'performance' : 'native';
+      const profile = nativeMode
+        ? 'native'
+        : (fixedMode ? 'fixed' : 'adaptive');
+      document.documentElement.dataset.fluentQtNativeDpr = String(nativeDpr);
+      document.documentElement.dataset.fluentQtRenderDpr = String(effectiveDpr);
+      document.documentElement.dataset.fluentQtRenderMode = mode;
+      document.documentElement.dataset.fluentQtRenderProfile = profile;
+      document.documentElement.dataset.fluentQtPixelBudget = String(pixelBudget);
+      return { nativeDpr, effectiveDpr, mode, profile, pixelBudget };
+    })();
+    window.fluentQtWindowProfile = (() => {
+      const params = new URLSearchParams(window.location.search);
+      const requested = params.get('window-mode');
+      const compactViewport = window.innerWidth < 948 || window.innerHeight < 678;
+      const mode = requested === 'windowed' || requested === 'maximized'
+        ? requested
+        : (compactViewport ? 'maximized' : 'windowed');
+      document.documentElement.dataset.fluentQtWindowMode = mode;
+      return { mode };
+    })();
+  </script>
+  <style>
+    :root { color-scheme: light dark; font-family: Inter, system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body { display: grid; grid-template-rows: minmax(0, 1fr) auto; background: #e9edf3; }
+    html[data-fluent-qt-embedded="true"] body { grid-template-rows: minmax(0, 1fr); }
+    html[data-fluent-qt-embedded="true"] footer { display: none; }
+    #qt-container { position: relative; min-width: 0; min-height: 0; overflow: hidden;
+      background:
+        radial-gradient(circle at 18% 8%, rgb(0 103 192 / 10%), transparent 34%),
+        radial-gradient(circle at 82% 92%, rgb(124 77 255 / 9%), transparent 38%),
+        #eef1f5; }
+    #loading {
+      position: absolute; inset: 0; z-index: 10; display: grid; place-content: center;
+      gap: 14px; padding: 24px; text-align: center; background: #f3f3f3;
+      transition: opacity 180ms ease;
+    }
+    #loading.hidden { opacity: 0; pointer-events: none; }
+    html[data-fluent-qt-component-preview="true"] #loading,
+    html[data-fluent-qt-studio-preview="true"] #loading { display: none; }
+    #loading.error { color: #b42318; }
+    .spinner { width: 28px; height: 28px; margin: auto; border: 3px solid #c7c7c7;
+      border-top-color: #0067c0; border-radius: 50%; animation: spin .8s linear infinite; }
+    #loading.error .spinner { display: none; }
+    footer { min-height: 30px; display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 5px 12px; font-size: 12px; color: #5d5d5d; background: #fafafa;
+      border-top: 1px solid #dedede; }
+    footer nav { display: flex; gap: 12px; }
+    footer a { color: #005fb8; }
+    @media (max-width: 760px) {
+      footer { align-items: flex-start; flex-direction: column; gap: 2px; }
+      footer nav { flex-wrap: wrap; }
+    }
+    html[data-fluent-qt-theme="dark"] body,
+    html[data-fluent-qt-theme="dark"] #loading {
+      background: #202020;
+      color: #f5f5f5;
+    }
+    html[data-fluent-qt-theme="dark"] #qt-container { background:
+      radial-gradient(circle at 18% 8%, rgb(96 205 255 / 10%), transparent 34%),
+      radial-gradient(circle at 82% 92%, rgb(139 92 246 / 10%), transparent 38%),
+      #20242a; }
+    html[data-fluent-qt-theme="dark"] footer {
+      color: #c7c7c7;
+      background: #181818;
+      border-color: #3b3b3b;
+    }
+    html[data-fluent-qt-theme="dark"] footer a { color: #60cdff; }
+    html[data-fluent-qt-theme="high-contrast"] body,
+    html[data-fluent-qt-theme="high-contrast"] #loading,
+    html[data-fluent-qt-theme="high-contrast"] #qt-container,
+    html[data-fluent-qt-theme="high-contrast"] footer {
+      color: #fff;
+      background: #000;
+    }
+    html[data-fluent-qt-theme="high-contrast"] footer { border-color: #fff; }
+    html[data-fluent-qt-theme="high-contrast"] footer a { color: #00ffff; }
+    html[data-fluent-qt-theme="high-contrast"] .spinner {
+      border-color: #fff;
+      border-top-color: #00ffff;
+    }
+    html[data-fluent-qt-interactive-playground="true"] body,
+    html[data-fluent-qt-interactive-playground="true"] #qt-container { background: transparent; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+  <link rel="preload" href="fluent_qt_gallery.wasm" as="fetch"
+        type="application/wasm" crossorigin>
+</head>
+<body>
+  <main id="qt-container" aria-label="Fluent-Qt C++ Web Gallery">
+    <section id="loading" role="status" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <strong>Loading the C++ Web Gallery…</strong>
+      <span id="loading-detail">Qt 6.9.3 · WebAssembly single-threaded</span>
+    </section>
+  </main>
+  <footer>
+    <span>Fluent-Qt @PROJECT_VERSION@ · C++ Web Gallery · <span id="window-mode-status">starting</span> · <span id="render-scale-status"></span></span>
+    <nav aria-label="Web build information">
+      <a id="window-mode-toggle" href="#"></a>
+      <a id="render-scale-toggle" href="#"></a>
+      <a href="hello-world/">Minimal UILib app</a>
+      <a href="https://github.com/calvinhxx/Fluent-Qt">Source</a>
+      <a href="licenses.html">Licenses &amp; build info</a>
+    </nav>
+  </footer>
+  <script src="qtloader.js"></script>
+  <script src="fluent_qt_gallery.js?v=__FLUENT_QT_GALLERY_RUNTIME_VERSION__"></script>
+  <script>
+    const container = document.getElementById('qt-container');
+    const loading = document.getElementById('loading');
+    const detail = document.getElementById('loading-detail');
+    const windowModeStatus = document.getElementById('window-mode-status');
+    const windowModeToggle = document.getElementById('window-mode-toggle');
+    const renderScaleStatus = document.getElementById('render-scale-status');
+    const renderScaleToggle = document.getElementById('render-scale-toggle');
+    const renderProfile = window.fluentQtRenderProfile;
+    let wasmInstance = null;
+    const showcase = new URLSearchParams(window.location.search).get('showcase') === 'spatial';
+    const componentPreview = window.fluentQtComponentPreview;
+    const studioPreview = window.fluentQtStudioPreview;
+    const showcaseSession = new URLSearchParams(window.location.search).get('host-session') || '';
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let showcaseActive = true;
+    let showcaseReduced = reducedMotion.matches;
+    let componentActive = true;
+    const syncComponent = () => {
+      if (!componentPreview) return;
+      wasmInstance?._fluentQtGalleryComponentActive?.(componentActive ? 1 : 0);
+      wasmInstance?._fluentQtGalleryComponentMotion?.(showcaseReduced ? 1 : 0);
+    };
+    const selectComponent = () => {
+      if (wasmInstance?._fluentQtGalleryComponentSelect
+          && !wasmInstance._fluentQtGalleryComponentSelect())
+        notifyHost('error', { message: 'This component example is unavailable.' });
+    };
+    const syncShowcase = () => {
+      if (!showcase) return;
+      wasmInstance?._fluentQtGalleryShowcaseActive?.(showcaseActive ? 1 : 0);
+      wasmInstance?._fluentQtGalleryShowcaseMotion?.(showcaseReduced ? 1 : 0);
+    };
+    const normalizeHostTheme = theme =>
+      theme === 'light' || theme === 'dark' || theme === 'high-contrast'
+        ? theme
+        : null;
+    const listenForMediaChange = (query, handler) => {
+      if (typeof query.addEventListener === 'function')
+        query.addEventListener('change', handler);
+      else
+        query.addListener(handler);
+    };
+    const resolvedHostTheme = () => {
+      if (window.fluentQtHostThemeMedia.forcedColors.matches)
+        return 'high-contrast';
+      return normalizeHostTheme(window.fluentQtHostThemePreference)
+        || (window.fluentQtHostThemeMedia.systemDark.matches ? 'dark' : 'light');
+    };
+    const syncHostTheme = () => {
+      const effective = resolvedHostTheme();
+      window.fluentQtHostTheme = effective;
+      document.documentElement.dataset.fluentQtTheme = effective;
+      document.documentElement.style.colorScheme = effective === 'light' ? 'light' : 'dark';
+      const applyToGallery = wasmInstance?._fluentQtGalleryApplyHostTheme;
+      if (typeof applyToGallery === 'function')
+        applyToGallery(effective === 'high-contrast' ? 3 : (effective === 'dark' ? 2 : 1));
+    };
+    const applyHostTheme = theme => {
+      const normalized = normalizeHostTheme(theme);
+      if (!normalized) return;
+      window.fluentQtHostThemePreference = normalized;
+      syncHostTheme();
+    };
+    window.addEventListener('message', event => {
+      if (!window.fluentQtEmbedded || event.source !== window.parent
+          || event.origin !== window.location.origin
+          || event.data?.source !== 'fluent-qt-site') {
+        return;
+      }
+      if (event.data.type === 'theme') applyHostTheme(event.data.theme);
+      if (componentPreview && event.data.session === showcaseSession) {
+        if (event.data.type === 'component-select' && event.data.selection) {
+          const { route, sample, state } = event.data.selection;
+          if ([route, sample, state].every(value => typeof value === 'string' && value.length < 100)) {
+            window.fluentQtComponentRequest = { route, sample, state };
+            selectComponent();
+          }
+        }
+        if (event.data.type === 'component-visibility' && typeof event.data.active === 'boolean') {
+          componentActive = event.data.active;
+          syncComponent();
+        }
+        if (event.data.type === 'component-motion' && typeof event.data.reduced === 'boolean') {
+          showcaseReduced = event.data.reduced;
+          syncComponent();
+        }
+        if (['component-playground', 'component-playground-pick'].includes(event.data.type)
+            && ['route', 'sample', 'state'].every(key => event.data.example?.[key] === window.fluentQtComponentRequest[key])
+            && typeof event.data.selection === 'string' && event.data.selection.length <= 100
+            && Number.isSafeInteger(event.data.requestId) && event.data.requestId > 0
+            && event.data.requestId <= 2147483647
+            && event.data.command && typeof event.data.command === 'object'
+            && !Array.isArray(event.data.command)) {
+          let serialized;
+          try { serialized = JSON.stringify(event.data.command); } catch { return; }
+          if (serialized.length > 16384) return;
+          const apply = event.data.type === 'component-playground-pick'
+            ? wasmInstance?._fluentQtGalleryPlaygroundPick : wasmInstance?._fluentQtGalleryPlaygroundApply;
+          if (typeof apply === 'function') {
+            window.fluentQtPlaygroundRequest = { ...event.data.command,
+              example: event.data.example, selection: event.data.selection, requestId: event.data.requestId };
+            if (!apply() && event.data.command.operation === 'open')
+              notifyHost('playground-state', {example: event.data.example, selection: event.data.selection,
+                requestId: event.data.requestId, error: 'selection-unavailable'});
+          } else {
+            notifyHost('playground-state', {example: event.data.example, selection: event.data.selection,
+              requestId: event.data.requestId, error: 'unsupported'});
+          }
+        }
+      }
+      if (studioPreview && event.data.session === showcaseSession) {
+        const fitsStudioLimit = (value) => {
+          try {
+            const text = JSON.stringify(value);
+            return text.length <= 131072 && new TextEncoder().encode(text).length <= 131072;
+          } catch {
+            return false;
+          }
+        };
+        if (event.data.type === 'studio-render' && event.data.document
+            && typeof event.data.document === 'object' && !Array.isArray(event.data.document)) {
+          if (!fitsStudioLimit(event.data.document)) return;
+          window.fluentQtStudioRequest = {
+            requestId: Number.isSafeInteger(event.data.requestId) ? event.data.requestId : 0,
+            preview: Boolean(event.data.preview),
+            document: event.data.document
+          };
+          wasmInstance?._fluentQtGalleryStudioApply?.();
+        }
+        if (event.data.type === 'studio-patch' && typeof event.data.nodeId === 'string' && event.data.nodeId.length <= 128
+            && event.data.patch && typeof event.data.patch === 'object' && !Array.isArray(event.data.patch)) {
+          if (!fitsStudioLimit(event.data.patch)
+              || (event.data.document && !fitsStudioLimit(event.data.document))) return;
+          window.fluentQtStudioPatchRequest = {
+            requestId: Number.isSafeInteger(event.data.requestId) ? event.data.requestId : 0,
+            preview: Boolean(event.data.preview),
+            nodeId: event.data.nodeId,
+            patch: event.data.patch,
+            document: event.data.document || null
+          };
+          wasmInstance?._fluentQtGalleryStudioPatch?.();
+        }
+        if (event.data.type === 'studio-select' && typeof event.data.nodeId === 'string' && event.data.nodeId.length <= 128) {
+          window.fluentQtStudioSelectedId = event.data.nodeId;
+          wasmInstance?._fluentQtGalleryStudioSelect?.();
+        }
+        if (event.data.type === 'studio-refresh') {
+          wasmInstance?._fluentQtGalleryStudioRefresh?.();
+        }
+      }
+      if (showcase && event.data.type === 'showcase-visibility'
+          && typeof event.data.active === 'boolean') {
+        showcaseActive = event.data.active;
+        syncShowcase();
+      }
+      if (showcase && event.data.type === 'showcase-motion'
+          && typeof event.data.reduced === 'boolean') {
+        showcaseReduced = event.data.reduced;
+        syncShowcase();
+      }
+    });
+    listenForMediaChange(reducedMotion, () => {
+      showcaseReduced = reducedMotion.matches;
+      syncShowcase();
+      syncComponent();
+    });
+    if (!window.fluentQtEmbedded && window.fluentQtHostThemeFollowsSystem)
+      listenForMediaChange(window.fluentQtHostThemeMedia.systemDark,
+        event => applyHostTheme(event.matches ? 'dark' : 'light'));
+    listenForMediaChange(window.fluentQtHostThemeMedia.forcedColors, syncHostTheme);
+    const notifyHost = (state, detail = {}) => {
+      if (!window.fluentQtEmbedded || window.parent === window) return;
+      window.parent.postMessage({
+        source: 'fluent-qt-gallery',
+        state,
+        session: showcaseSession,
+        detail
+      }, window.location.origin);
+    };
+    // The component preview reports the height its sample needs; the host clamps it.
+    window.fluentQtComponentResized = height => {
+      if (componentPreview) notifyHost('content-size', { height });
+    };
+    window.fluentQtPlaygroundChanged = json => {
+      if (componentPreview) notifyHost('playground-state', JSON.parse(json));
+    };
+    window.fluentQtPlaygroundViewportChanged = json => {
+      if (!window.fluentQtInteractivePlayground) return;
+      // This same-origin geometry handoff runs in Qt's paint turn, before either
+      // document is composited. Full values/code keep the normal message channel.
+      try { window.frameElement?.fluentQtViewport?.(showcaseSession, JSON.parse(json)); }
+      catch { /* A standalone or cross-origin embed does not expose this host callback. */ }
+    };
+    window.fluentQtPickerChanged = json => {
+      if (componentPreview) notifyHost('picker-state', JSON.parse(json));
+    };
+    window.fluentQtStudioReady = () => {
+      if (studioPreview) notifyHost('studio-ready', {});
+    };
+    window.fluentQtStudioApplied = json => {
+      if (studioPreview) notifyHost('studio-applied', JSON.parse(json));
+    };
+    window.fluentQtStudioLayoutChanged = json => {
+      if (studioPreview) notifyHost('studio-layout', JSON.parse(json));
+    };
+    window.fluentQtStudioEvent = json => {
+      if (studioPreview) notifyHost('studio-event', JSON.parse(json));
+    };
+    window.fluentQtStudioInspected = json => {
+      if (studioPreview) notifyHost('studio-inspected', JSON.parse(json));
+    };
+    const syncPlaygroundFocus = () => {
+      if (!window.fluentQtInteractivePlayground) return;
+      const focused = document.hasFocus();
+      const editor = !focused && window.parent.document.activeElement;
+      const missingKeyTarget = focused && document.activeElement === document.body;
+      wasmInstance?._fluentQtGalleryPlaygroundBrowserFocus?.(focused ? 1 : 0, missingKeyTarget ? 1 : 0);
+      // Qt can refocus its DOM surface while clearing a widget's input context.
+      // Preserve the HTML control the user actually moved to.
+      if (editor?.isConnected && editor !== window.frameElement)
+        editor.focus({preventScroll: true});
+    };
+    // Wait for focus to settle so internal canvas/editor transitions keep Qt focus.
+    window.addEventListener('blur', () => setTimeout(syncPlaygroundFocus, 0));
+    window.addEventListener('focus', () => setTimeout(syncPlaygroundFocus, 0));
+    window.addEventListener('pointerdown', event => {
+      if (window.fluentQtInteractivePlayground) {
+        window.focus();
+        const surface = event.composedPath().find(node => node instanceof HTMLElement && node.tabIndex >= 0);
+        surface?.focus({preventScroll: true});
+        // Let Qt dispatch this pointer before reconciling its editor with browser focus.
+        if (document.activeElement === document.body) setTimeout(syncPlaygroundFocus, 0);
+      }
+      if (componentPreview) notifyHost('component-pointer');
+    }, true);
+    window.addEventListener('keydown', event => {
+      if (!window.fluentQtInteractivePlayground || event.isComposing) return;
+      if (event.key === 'Tab' && wasmInstance?._fluentQtGalleryPlaygroundTabBoundary?.(event.shiftKey ? 1 : 0, event.ctrlKey ? 1 : 0)) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        notifyHost('playground-focus-exit', {backward: event.shiftKey});
+      }
+      if (event.key === 'Escape') {
+        const hadOverlay = wasmInstance?._fluentQtGalleryPlaygroundHasOverlay?.();
+        setTimeout(() => {
+          // The native overlay owns this key, including its asynchronous closing animation.
+          if (!hadOverlay) notifyHost('playground-escape');
+        }, 0);
+      }
+    }, true);
+    const formatScale = value => Number(value).toFixed(2).replace(/\.?0+$/, '');
+    const profileLabel = renderProfile.profile === 'adaptive' ? 'adaptive ' : '';
+    const softOneX = renderProfile.nativeDpr > 1
+      && renderProfile.effectiveDpr <= 1.01;
+    renderScaleStatus.textContent = softOneX
+      ? `${profileLabel}1x performance render (soft on HiDPI)`
+      : `${profileLabel}${formatScale(renderProfile.effectiveDpr)}x render`;
+    detail.textContent = `Qt 6.9.3 · WebAssembly single-threaded · ${formatScale(renderProfile.effectiveDpr)}x render`;
+    const nextRenderUrl = new URL(window.location.href);
+    const balancedDpr = Math.min(renderProfile.nativeDpr, 1.25);
+    if (renderProfile.profile === 'native') {
+      nextRenderUrl.searchParams.set('render-scale', 'adaptive');
+      renderScaleToggle.textContent = 'Lower resolution (faster)';
+    } else if (renderProfile.effectiveDpr + 0.01 < balancedDpr) {
+      nextRenderUrl.searchParams.set('render-scale', '1.25');
+      renderScaleToggle.textContent = `Sharper ${formatScale(balancedDpr)}x resolution`;
+    } else {
+      nextRenderUrl.searchParams.set('render-scale', 'native');
+      renderScaleToggle.textContent = `Native ${formatScale(renderProfile.nativeDpr)}x resolution`;
+    }
+    renderScaleToggle.href = `${nextRenderUrl.pathname}${nextRenderUrl.search}${nextRenderUrl.hash}`;
+    const syncWindowMode = () => {
+      const mode = window.fluentQtWindowProfile.mode;
+      windowModeStatus.textContent = `${mode} app`;
+      const nextWindowUrl = new URL(window.location.href);
+      if (mode === 'windowed') {
+        nextWindowUrl.searchParams.set('window-mode', 'maximized');
+        windowModeToggle.textContent = 'Maximize app';
+      } else {
+        nextWindowUrl.searchParams.set('window-mode', 'windowed');
+        windowModeToggle.textContent = 'Windowed app';
+      }
+      windowModeToggle.href = `${nextWindowUrl.pathname}${nextWindowUrl.search}${nextWindowUrl.hash}`;
+    };
+    notifyHost('loading', { phase: 'runtime' });
+    (async () => {
+      try {
+        wasmInstance = await qtLoad({
+          locateFile: filename => filename === 'fluent_qt_gallery.wasm'
+            ? `${filename}?v=__FLUENT_QT_GALLERY_RUNTIME_VERSION__` : filename,
+          qt: {
+            entryFunction: window.fluent_qt_gallery_entry,
+            containerElements: [container],
+            onLoaded: () => {
+              const loadMs = Date.now() - Number(
+                document.documentElement.dataset.fluentQtLoadStartedAt);
+              document.documentElement.dataset.fluentQtLoaded = 'true';
+              document.documentElement.dataset.fluentQtLoadMs = String(loadMs);
+              syncWindowMode();
+              loading.classList.add('hidden');
+              notifyHost('ready', { loadMs });
+              window.setTimeout(() => loading.remove(), 220);
+            },
+            onExit: exit => {
+              document.documentElement.dataset.fluentQtExit = String(exit?.code ?? 'unknown');
+              notifyHost('exit', { code: exit?.code ?? 'unknown' });
+            }
+          }
+        });
+        syncHostTheme();
+        syncShowcase();
+        if (componentPreview && !window.fluentQtInteractivePlayground) selectComponent();
+        syncComponent();
+        if (studioPreview && window.fluentQtStudioRequest) wasmInstance?._fluentQtGalleryStudioApply?.();
+      } catch (error) {
+        console.error(error);
+        document.documentElement.dataset.fluentQtError = String(error);
+        loading.classList.add('error');
+        detail.textContent = `Could not start WebAssembly: ${error}`;
+        notifyHost('error', { message: String(error) });
+      }
+    })();
+  </script>
+</body>
+</html>

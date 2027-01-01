@@ -1,0 +1,708 @@
+{
+  "compound-button": {
+    "name": "复合按钮",
+    "description": "在按钮中显示主标题和一行副标题说明。",
+    "description_en": "A button displaying a title and a secondary description line.",
+    "example": "标题与说明",
+    "usage": "构造时传入主标题与说明文字，调用 setFluentStyle(Button::Accent) 设为主操作按钮。图标布局与变换接口同 Button；仅图标模式会隐藏标题与说明。",
+    "usage_en": "Pass title and secondary text to the constructor, and use setFluentStyle(Button::Accent) for primary actions. Icon layout, rotation, scale, and offset follow Button; IconOnly hides the labels."
+  },
+  "color-picker": {
+    "name": "颜色选择器",
+    "description": "选择颜色，支持编辑 RGB、Hex 与透明度。",
+    "description_en": "A color picker with spectrum, RGB, hex, and alpha controls.",
+    "height": 420,
+    "example": "读取 RGBA 颜色",
+    "usage": "调用 setColor() 设置初始颜色，颜色变化时通过 colorChanged 获取带透明度的 QColor。",
+    "usage_en": "Set an initial color with setColor(); connect to colorChanged to receive the updated QColor with alpha.",
+    "capture_size": "920x820"
+  },
+  "combobox": {
+    "name": "下拉选择框",
+    "description": "从下拉列表中选择一项。",
+    "height": 420,
+    "example": "读取选中项",
+    "usage": "用 addItems() 添加候选项；选中变化时触发 currentIndexChanged，用 currentText() 读取文本。无选中项且内容为空时显示占位文字（可编辑模式下请设置到 lineEdit()）。",
+    "usage_en": "Add options with addItems(), listen to currentIndexChanged, and read the selected label via currentText(). Placeholder text shows when nothing is selected and input is empty (in editable mode, set it on lineEdit())."
+  },
+  "dropdown-button": {
+    "name": "下拉按钮",
+    "description": "点击后展开一组相关命令。",
+    "height": 420,
+    "example": "展开菜单",
+    "usage": "通过 setMenu() 绑定菜单，点击按钮即弹出菜单，同时仍可连接 clicked 处理额外逻辑。图标布局与变换接口同 Button。",
+    "usage_en": "Attach a FluentMenu with setMenu(). Clicking opens the menu while clicked remains available for extra handlers. Icon options follow Button."
+  },
+  "file-drop-zone": {
+    "name": "文件拖放区",
+    "description": "接收本地文件拖放，点击浏览按钮时请求应用打开选择器。",
+    "description_en": "Accept local file drops and ask the application to open a picker when Browse is clicked.",
+    "capture_size": "1060x1000",
+    "example": "添加文件",
+    "usage": "filesDropped 提供本地 URL；连接 browseRequested 打开应用的文件选择器。文件类型和大小检查由应用处理。",
+    "usage_en": "filesDropped provides local URLs from a drop. Connect browseRequested to open your file picker, and check file types and sizes in your application."
+  },
+  "hyperlink-button": {
+    "name": "链接按钮",
+    "description": "超链接样式的按钮，点击后打开目标网址。",
+    "example": "打开网址",
+    "usage": "用 setUrl() 设置链接地址，点击时通过系统默认程序（如浏览器）打开；调用 setShowUnderline(true) 可在悬停时显示下划线。图标布局与变换接口同 Button。",
+    "usage_en": "Set a target URL with setUrl(); clicking opens it via QDesktopServices. Call setShowUnderline(true) to show an underline on hover. Icon options follow Button."
+  },
+  "multi-select-combobox": {
+    "name": "多选下拉框",
+    "description": "支持搜索和勾选多项的下拉列表。",
+    "description_en": "A searchable drop-down list for selecting multiple items.",
+    "height": 420,
+    "example": "选择多项",
+    "usage": "用 setModel() 绑定数据，setSelectedRows() 设置初始勾选项。勾选期间下拉列表保持展开，通过 selectionChanged 与 selectedIndexes() 读取全部选中项；maximumVisibleItems 控制下拉区最多显示的行数。",
+    "usage_en": "Provide options with setModel() and preset checks with setSelectedRows(). The dropdown stays open while toggling items; read selectedIndexes() on selectionChanged. maximumVisibleItems caps visible dropdown rows while keeping extra items scrollable."
+  },
+  "radio-button": {
+    "name": "单选按钮",
+    "description": "在一组互斥选项中选择一项。",
+    "description_en": "Select one option from a mutually exclusive group.",
+    "example": "单选按钮组",
+    "usage": "同一父控件下的 RadioButton 默认互斥；也可用 QButtonGroup 或 setAutoExclusive() 调整分组，在 toggled(true) 时处理选中。",
+    "usage_en": "Radio buttons sharing a parent are auto-exclusive by default; use QButtonGroup or setAutoExclusive() to change grouping, and handle toggled(true) for selection."
+  },
+  "tree-select": {
+    "name": "树形选择器",
+    "description": "在树形层级中搜索并选择条目。",
+    "description_en": "Search a tree model and select one or more items.",
+    "height": 420,
+    "example": "从层级中选择",
+    "usage": "用 setModel() 提供树形数据，条目的 Qt::UserRole 作为选择键值，setSelectedKeys() 设置选中项；仅用于分类的分组节点可设为不可选中。",
+    "usage_en": "Bind hierarchical data with setModel(); item keys come from Qt::UserRole and can be preselected via setSelectedKeys(). Non-selectable group nodes expand without being selected."
+  },
+  "range-slider": {
+    "name": "区间滑块",
+    "description": "通过两个滑块分别选择下限与上限数值。",
+    "description_en": "Drag two thumbs along a track to select a lower and upper bound.",
+    "example": "实时显示区间",
+    "usage": "用 setRange() 设定总范围，setValues() 同时设置上下限；拖动期间 valuesChanged 实时报告当前区间（最小间距设为 0 时允许两滑块重叠）。刻度线默认在悬停时显示。",
+    "usage_en": "Set bounds with setRange() and both endpoints with setValues(); valuesChanged emits the active interval while dragging (a 0 minimum separation lets thumbs meet). Ticks appear on hover along the track side."
+  },
+  "rating-control": {
+    "name": "评分控件",
+    "description": "展示、设置或清除星级评分。",
+    "example": "响应评分变化",
+    "usage": "评分变化时触发 valueChanged；调用 setCaption() 可更新右侧文字说明。"
+  },
+  "repeat-button": {
+    "name": "重复按钮",
+    "description": "按住期间连续触发点击。",
+    "example": "按住连续计数",
+    "usage": "按住按钮会在初始延迟后连续触发 clicked，可通过 setDelay() 和 setInterval() 调整触发间隔。图标布局与变换接口同 Button。",
+    "usage_en": "Holding the button repeats clicked after an initial delay; tune the cadence with setDelay() and setInterval(). Icon options follow Button."
+  },
+  "slider": {
+    "name": "滑块",
+    "description": "拖动滑块在范围内选择数值。",
+    "description_en": "Drag the thumb to pick a value within a range.",
+    "example": "实时显示数值",
+    "usage": "用 setRange() 设置范围，拖动时通过 valueChanged 获取当前值。悬停时可在轨道上方、下方或双侧显示刻度。",
+    "usage_en": "Set bounds with setRange(); valueChanged reports updates while dragging. Ticks appear on hover along either or both sides of the track."
+  },
+  "split-button": {
+    "name": "分裂按钮",
+    "description": "左侧直接执行默认操作，右侧箭头展开更多菜单。",
+    "height": 420,
+    "example": "默认操作与菜单",
+    "usage": "点击左侧触发 clicked；右侧展开 setMenu() 绑定的菜单，通过菜单的 triggered 信号获取选中动作。图标布局与变换接口同 Button。",
+    "usage_en": "The left side triggers clicked; the right arrow opens the FluentMenu set via setMenu() (handle selections via the menu's triggered signal). Icon options follow Button."
+  },
+  "toggle-button": {
+    "name": "切换按钮",
+    "description": "点击后保持选中或取消状态。",
+    "example": "读取选中状态",
+    "usage": "状态切换时触发 toggled(bool)。图标布局与变换接口同 Button。",
+    "usage_en": "Emits toggled(bool) whenever checked state changes. Icon options follow Button."
+  },
+  "toggle-split-button": {
+    "name": "切换分裂按钮",
+    "description": "左侧切换选中状态，右侧展开相关菜单。",
+    "height": 420,
+    "example": "切换状态与菜单",
+    "usage": "点击左侧切换选中状态并触发 toggled；右侧打开 setMenu() 绑定的菜单。图标布局与变换接口同 Button。",
+    "usage_en": "The left side toggles checked state and emits toggled; the right arrow opens the FluentMenu set via setMenu(). Icon options follow Button."
+  },
+  "toggle-switch": {
+    "name": "开关",
+    "description": "打开或关闭一项设置。",
+    "example": "读取开关状态",
+    "usage": "setOnContent() 和 setOffContent() 设置两种状态的文字，toggled(bool) 给出当前状态。"
+  },
+  "chart-view": {
+    "name": "图表视图",
+    "description": "用 ChartModel 绘制图表，可复制为图片或 CSV。",
+    "description_en": "Draws a chart from ChartModel data and copies it as an image or CSV.",
+    "capture_size": "1060x1000",
+    "example": "复制图表或数据",
+    "usage": "setModel() 绑定数据；copyImage() 复制图表图片，copyData() 以 CSV 复制原始数据。"
+  },
+  "line-chart": {
+    "name": "折线图",
+    "description": "用折线显示数值随时间或顺序的变化。",
+    "description_en": "Shows how values change over time or order with lines.",
+    "capture_size": "1060x1000",
+    "example": "响应时间趋势",
+    "usage": "把数据点和标签写入 ChartModel 后调用 setModel()；addSeries() 可再加一条序列用于对比。",
+    "usage_en": "Write points and labels into a ChartModel and call setModel(). addSeries() adds a second series for comparison."
+  },
+  "area-chart": {
+    "name": "面积图",
+    "description": "用填充区域显示数值的变化趋势。",
+    "description_en": "Shows a trend as a filled area under a line.",
+    "capture_size": "1060x1000",
+    "example": "活跃会话趋势",
+    "usage": "用法与 LineChart 相同：setModel() 绑定数据，addSeries() 添加第二条序列。",
+    "usage_en": "Used like LineChart: bind data with setModel() and add another series with addSeries()."
+  },
+  "bar-chart": {
+    "name": "柱状图",
+    "description": "用竖直柱形比较各类别的数值。",
+    "description_en": "Compares values across categories with vertical bars.",
+    "capture_size": "1060x1000",
+    "example": "每周活动对比",
+    "usage": "用 ChartModel::setPoints() 传入数据点和类别标签，再用图表的 setModel() 绑定模型；addSeries() 添加另一个模型用于比较。",
+    "usage_en": "Call ChartModel::setPoints() with points and category labels, then bind that model with setModel(). addSeries() adds another model for comparison."
+  },
+  "horizontal-bar-chart": {
+    "name": "条形图",
+    "description": "用水平条形比较类别，为类别标签留出更多空间。",
+    "description_en": "Compare categories with horizontal bars, leaving more space for labels.",
+    "capture_size": "1060x1000",
+    "example": "流量来源对比",
+    "usage": "setYRange() 固定数值范围，setValueSuffix(\"%\") 为数值加上单位。",
+    "usage_en": "setYRange() fixes the value range, and setValueSuffix(\"%\") adds a unit to the values."
+  },
+  "pie-chart": {
+    "name": "饼图",
+    "description": "显示各部分占总量的比例。",
+    "description_en": "Shows how each part contributes to a total.",
+    "capture_size": "1060x1000",
+    "example": "流量来源占比",
+    "usage": "用 setModel() 绑定 ChartModel，通过 ChartModel::setPoints() 传入数值和标签。只统计第一个序列中的正值，第 12 条起的数据会自动合并为一个扇区。",
+    "usage_en": "Bind a ChartModel with setModel(); ChartModel::setPoints() supplies values and labels. Plots positive values from the first series and combines items from row 12 onward into one slice."
+  },
+  "donut-chart": {
+    "name": "环形图",
+    "description": "用圆环显示各部分占比，中心区域可显示总量或说明。",
+    "description_en": "Shows parts of a total as a ring with an optional center summary.",
+    "capture_size": "1060x1000",
+    "example": "流量来源与总量",
+    "usage": "扇区规则同 PieChart。可用 setCenterText() 和 setCenterCaption() 设置圆环中心的文字（如汇总值或副标题）。",
+    "usage_en": "Uses the same slicing rules as PieChart. Set the center label and caption with setCenterText() and setCenterCaption()."
+  },
+  "scatter-chart": {
+    "name": "散点图",
+    "description": "用散点显示两个数值之间的关系。",
+    "description_en": "Shows the relationship between two values as points.",
+    "capture_size": "1060x1000",
+    "example": "请求分布",
+    "usage": "setXRange() 和 setYRange() 设置坐标范围，每个数据点画成一个点；addSeries() 添加第二组数据。",
+    "usage_en": "setXRange() and setYRange() set the axes; each data point is drawn as a dot, and addSeries() adds a second group."
+  },
+  "sparkline": {
+    "name": "迷你趋势图",
+    "description": "不带坐标轴的小型趋势线，适合嵌入卡片或表格。",
+    "description_en": "A compact trend line without axes, ideal for cards and tables.",
+    "example": "近期趋势",
+    "usage": "搭配较小的固定尺寸并通过 setModel() 绑定数据。由于没有可见文本标签，建议设置 setAccessibleName()。",
+    "usage_en": "Use with a small fixed size and bind data via setModel(). Because it has no visible text label, set an accessible name with setAccessibleName()."
+  },
+  "data-grid": {
+    "name": "数据表格",
+    "description": "显示、选择和编辑表格数据。",
+    "example": "固定列与编辑",
+    "usage": "setColumnPinned(0, true) 固定第一列。双击单元格或按 F2 编辑。setHeaderBackground() 统一设置行头、列头、两者的交角和固定列表头的底色，点击列头仍可排序。resetHeaderBackground() 恢复主题色。",
+    "usage_en": "Pin the first column with setColumnPinned(0, true). Double-click a cell or press F2 to edit. Use setHeaderBackground() to color the row and column headers, their shared corner, and pinned headers. Click a column header to sort. Call resetHeaderBackground() to follow the theme again."
+  },
+  "drawer-view": {
+    "name": "抽屉视图",
+    "description": "从窗口边缘滑出的面板。",
+    "example": "右侧抽屉",
+    "usage": "用 setEdge() 选择滑出边缘，setDrawerLength() 设置抽屉宽/高，调用 open() 展开（默认点击外部或按 Esc 关闭）。",
+    "usage_en": "Choose an edge with setEdge(), set width/height with setDrawerLength(), and call open() (clicks outside or Escape dismiss by default)."
+  },
+  "file-list-view": {
+    "name": "文件列表",
+    "description": "显示文件列表、传输进度和处理状态。",
+    "example": "文件与进度",
+    "usage": "通过模型角色提供每个文件的说明、状态和进度；用 retryRequested 和 removeRequested 响应重试与移除。"
+  },
+  "flip-view": {
+    "name": "翻页视图",
+    "description": "一次显示一页，逐页浏览图片或其他内容。",
+    "example": "翻看照片",
+    "usage": "addPage() 添加页面，setShowPageIndicator(true) 显示页码圆点；鼠标移入时显示可用方向的翻页箭头，也可滑动或使用键盘翻页。",
+    "usage_en": "Use addPage() to add pages and setShowPageIndicator(true) to show page dots. Hover to reveal arrows for available directions; swipe or keyboard navigation also changes pages."
+  },
+  "flow-view": {
+    "name": "流式视图",
+    "description": "按可用宽度自动换行排列条目。",
+    "example": "照片流",
+    "usage": "setDefaultItemSize() 只在模型和 delegate 都没给出有效尺寸时生效。用 setMinimumItemSize() 和 setMaximumItemSize() 限定尺寸范围。默认条目支持文本、QIcon 和 QColor，自定义 delegate 可绘制卡片。",
+    "usage_en": "setDefaultItemSize() supplies a fallback when neither the model nor delegate gives a valid size. Use setMinimumItemSize() and setMaximumItemSize() to set size limits. Default rows display text, QIcon and QColor; a custom delegate can draw cards."
+  },
+  "grid-view": {
+    "name": "网格视图",
+    "description": "按统一尺寸的网格排列和选择条目。",
+    "example": "照片网格",
+    "usage": "用 setCellSize() 设置格子大小，setMaxColumns() 限制最大列数（实际列数随宽度自适应）。默认条目支持文本、QIcon 与 QColor，也可通过自定义 delegate 绘制封面和标题。",
+    "usage_en": "Set tile dimensions with setCellSize() and cap column count with setMaxColumns(). Built-in tiles render text, QIcon, and QColor, or use a custom delegate for custom cards."
+  },
+  "list-view": {
+    "name": "列表视图",
+    "description": "显示一列可选择的条目。",
+    "example": "联系人列表",
+    "usage": "用 setModel() 绑定条目数据，setHeaderText() 设置标题；选中项会显示主题色指示条。"
+  },
+  "timeline": {
+    "name": "时间线",
+    "description": "按时间顺序展示事件与状态节点。",
+    "capture_size": "1060x1000",
+    "example": "由模型提供节点",
+    "usage": "通过 DescriptionRole、TimestampRole 和 StatusRole 传入节点描述、时间和状态；更新 StatusRole 会刷新节点图标。"
+  },
+  "split-view": {
+    "name": "分隔视图",
+    "description": "将区域划分成多个可拖动调整大小的窗格。",
+    "example": "调整面板大小",
+    "usage": "用 addPane() 依次添加面板，setPanePreferredSize() 设置初始宽度，setPaneFill() 让指定窗格自动填充剩余空间。"
+  },
+  "stack-view": {
+    "name": "堆叠视图",
+    "description": "在同一区域内以堆栈方式推入和弹出页面。",
+    "example": "压入与弹出页面",
+    "usage": "用 setInitialItem() 设置首页，push() 跳转下一页，pop() 返回上一页；depthChanged 报告当前层级深度。"
+  },
+  "tree-view": {
+    "name": "树形视图",
+    "description": "浏览、展开和选择树形层级数据。",
+    "example": "文件夹层级",
+    "usage": "用 setModel() 绑定树形模型。内置默认条目支持展开/收起、键盘导航与选中高亮，也可通过自定义 delegate 定制行样式。列头默认隐藏；用 setHeaderHidden(false) 显示模型的水平表头数据，用 header() 配置列宽与表头行为。setHeaderText() 是列头上方的独立标题。使用外置表头时，隐藏列头并保持标题为空，将外层布局间距设为 0，再调用 setHeaderlessTopInset(0) 去掉首行上方默认的 2 个逻辑像素。",
+    "usage_en": "Bind hierarchical data with setModel(). Built-in rows provide expand/collapse, keyboard navigation, and selection state; attach a custom delegate for richer rows. Column headers are hidden by default. Call setHeaderHidden(false) to show the model's horizontal header data, and use header() to configure column sizing and header behavior. setHeaderText() adds a separate caption above the columns. For an external header, hide the column headers, leave the caption empty, and set the enclosing layout spacing to zero. Call setHeaderlessTopInset(0) to remove the default two logical pixels above the first row."
+  },
+  "calendar-date-picker": {
+    "name": "日历日期选择器",
+    "description": "点击弹出月历面板以选择单个日期。",
+    "height": 420,
+    "example": "从日历选择日期",
+    "usage": "用 setPlaceholderText() 设置未选提示文字，选择日期后通过 dateChanged 获取 QDate。"
+  },
+  "calendar-view": {
+    "name": "日历视图",
+    "description": "按月/年浏览并选择日期。",
+    "example": "浏览和选择日期",
+    "usage": "用 setSelectedDate() 设置默认选中日期；点击顶部标题可切换月视图和年视图。",
+    "capture_size": "920x640"
+  },
+  "date-picker": {
+    "name": "日期选择器",
+    "description": "以滚轮列分别选择年、月、日。",
+    "height": 420,
+    "example": "选择年月日",
+    "usage": "用 setPlaceholderText() 设置占位提示，setDate() 设置当前日期。"
+  },
+  "date-time-range-picker": {
+    "name": "日期时间范围选择器",
+    "description": "选择起止日期区间（可选包含时间）。",
+    "height": 420,
+    "capture_size": "1060x1000",
+    "example": "按日期范围筛选",
+    "usage": "用 setTimeEnabled(false) 切换为仅选日期，setRange() 设置初始区间，也可选择预设的常用日期范围。"
+  },
+  "time-picker": {
+    "name": "时间选择器",
+    "description": "以滚轮列分别选择小时和分钟。",
+    "height": 420,
+    "example": "选择时间",
+    "usage": "setTime() 用于设置打开面板时的默认起始滚动位置，不会直接提交为选中值；要预设选中时间请调用 setSelectedTime()。setMinuteIncrement(5) 可将分钟步长设为 5。",
+    "usage_en": "setTime() sets the initial scroll position when opened without selecting a value; call setSelectedTime() to set the selected time. setMinuteIncrement(5) sets a five-minute step."
+  },
+  "content-dialog": {
+    "name": "内容对话框",
+    "description": "带最多三个操作按钮的模态确认框。",
+    "height": 560,
+    "example": "处理按钮结果",
+    "usage": "设置主操作、次操作和关闭按钮文字，在 finished 信号中判断用户点击了哪个按钮。"
+  },
+  "dialog": {
+    "name": "对话框",
+    "description": "嵌入在当前窗口内的可配置对话框，支持模态与自定义内容。",
+    "description_en": "A same-window dialog supporting modal or modeless display with custom content.",
+    "height": 560,
+    "example": "重命名项目",
+    "usage": "将标题、输入框和操作按钮放入 Dialog 中；需要阻塞窗口内其他交互时调用 setModal(true)。",
+    "usage_en": "Place a title, inputs, and action buttons inside Dialog. Call setModal(true) when interaction with the rest of the window should be blocked."
+  },
+  "flyout": {
+    "name": "浮出面板",
+    "description": "在目标控件旁弹出的轻量面板，点击外部自动关闭。",
+    "example": "相对锚点定位",
+    "usage": "用 setPlacement() 指定弹出方向，showAt() 附着在锚点控件旁（空间不足时会自动翻转到对侧）。"
+  },
+  "popup": {
+    "name": "弹出层",
+    "description": "覆盖在应用内容上方的通用浮动容器。",
+    "example": "在按钮旁弹出",
+    "usage": "用 setPosition() 指定位置并调用 open() 显示。默认点击外部或按 Esc 自动关闭，可通过 setClosePolicy() 调整。",
+    "usage_en": "Position the popup with setPosition() and show it with open(). Clicks outside and Escape dismiss it by default; customize via setClosePolicy()."
+  },
+  "teaching-tip": {
+    "name": "教学提示",
+    "description": "指向特定控件的引导卡片，不阻断页面交互。",
+    "example": "处理关闭原因",
+    "usage": "用 showAt() 指向目标控件，closing 信号中的 CloseReason 指示提示是如何关闭的。"
+  },
+  "coach-mark": {
+    "name": "引导标记",
+    "description": "指向目标控件、并可在步骤间平滑切换位置的引导卡片。",
+    "description_en": "An anchored tip that guides users and animates between targets.",
+    "example": "移到新目标",
+    "usage": "打开后再次调用 setTarget() 可切换到新目标；动效开启时会平滑移动到新位置。",
+    "usage_en": "Call setTarget() while open to move to another widget; movement animates when motion policy allows it."
+  },
+  "accordion": {
+    "name": "折叠面板组",
+    "description": "一组可展开的分区，可以设为一次只展开一个。",
+    "example": "一次展开一个",
+    "usage": "setExpansionMode(Single) 后，展开一个分区会收起之前展开的分区。"
+  },
+  "card": {
+    "name": "卡片",
+    "description": "圆角背景面板，用来把相关内容放在一起。",
+    "example": "三种背景",
+    "usage": "setAppearance() 选择 Layer、LayerAlt 或 Canvas 背景，颜色跟随当前主题。"
+  },
+  "divider": {
+    "name": "分隔线",
+    "description": "水平或垂直的分隔线。",
+    "example": "全宽与缩进",
+    "usage": "setLeadingInset() 和 setTrailingInset() 设置两端缩进，让分隔线与文字对齐。"
+  },
+  "expander": {
+    "name": "展开面板",
+    "description": "点击标题展开或收起内容。",
+    "example": "标题与详情",
+    "usage": "setHeaderText() 设置标题，setContentWidget() 设置展开后显示的内容。"
+  },
+  "field": {
+    "name": "表单字段",
+    "description": "为输入控件加上标签、必填标记、说明和校验提示。",
+    "example": "连接设置表单",
+    "usage": "示例把输入框放进 Field，并用 FormController 管理修改、异步校验和保存。",
+    "capture_size": "920x900"
+  },
+  "data-grid-tool-bar": {
+    "name": "表格工具栏",
+    "description": "提供搜索、多维筛选，以及 DataGrid 列的显隐、排序和固定控制。",
+    "description_en": "Provides search, facet filters, and DataGrid column visibility, ordering, and pinning controls.",
+    "example": "筛选与排列项目",
+    "usage": "将搜索框和筛选条件连接到代理模型以过滤表格行；Columns 菜单负责列的显示、排序和固定状态切换。",
+    "usage_en": "Connect search and filter criteria to a proxy model for row filtering; the Columns menu manages column visibility, order, and pinning.",
+    "capture_size": "920x800"
+  },
+  "property-panel": {
+    "name": "属性面板",
+    "description": "根据属性定义自动生成分组编辑表单。",
+    "example": "修改文档标题",
+    "usage": "定义属性项后即可自动渲染分组表单、筛选框和默认值重置按钮。"
+  },
+  "list-detail-view": {
+    "name": "列表详情视图",
+    "description": "宽屏时并排显示列表与详情，窄屏时自动切为单栏切换。",
+    "capture_size": "1060x1000",
+    "example": "单栏与双栏",
+    "usage": "用 setCompactThreshold() 设置切换宽度；在双栏与单栏间切换时详情页控件不会重建，编辑状态保留。"
+  },
+  "particle-backdrop": {
+    "name": "粒子背景",
+    "description": "可配置的粒子动画背景。",
+    "capture_size": "1060x1000",
+    "example": "流动丝带",
+    "usage": "用 setEffect() 选择粒子风格，setParticleCount() 与 setMaximumFrameRate() 调整密度和帧率；减弱动画模式下自动静止。"
+  },
+  "spatial-view": {
+    "name": "空间视图",
+    "description": "以 3D 透视效果展示已有控件，并随指针产生轻微倾斜。",
+    "height": 560,
+    "capture_size": "1060x1000",
+    "example": "调整场景透视",
+    "usage": "调整镜头角度和缩放即可预览透视效果；涉及文字输入或弹窗时请切回平面模式。"
+  },
+  "spatial-item": {
+    "name": "空间项",
+    "description": "控制 SpatialView 中单个控件的位移、旋转与缩放。",
+    "height": 560,
+    "capture_size": "1060x1000",
+    "example": "调整卡片姿态",
+    "usage": "SpatialView::addWidget() 返回对应控件的 SpatialItem，可独立调整该控件及其子树的 3D 姿态。",
+    "usage_en": "SpatialView::addWidget() returns a SpatialItem for positioning, rotating, and scaling that widget independently."
+  },
+  "qml-view": {
+    "name": "QML 视图",
+    "description": "在 Widgets 界面中嵌入 QML 页面，并共享数据与 Fluent 主题。",
+    "capture_size": "1060x1000",
+    "example": "加载 QML 页面",
+    "usage": "先激活 QmlSession，再通过 QmlSession::createView() 创建 QmlView 并加载 QML 文件。若与 OpenGL 控件共用窗口，需在创建首个 Quick 视图前先选择图形后端。",
+    "usage_en": "Activate a QmlSession, create a QmlView with QmlSession::createView(), and load a QML URL. When sharing a window with OpenGL views, select the Quick graphics backend before creating the first Quick view."
+  },
+  "menu": {
+    "name": "菜单",
+    "description": "弹出式命令菜单，支持分组、快捷键、勾选项和多级子菜单。",
+    "example": "命令与快捷键",
+    "usage": "用 addAction() 和 addSeparator() 添加命令，QAction::setShortcut() 绑定快捷键，QMenu::addMenu() 嵌套子菜单。",
+    "usage_en": "Build menu groups with addAction() and addSeparator(), bind shortcuts with QAction::setShortcut(), and nest submenus with QMenu::addMenu()."
+  },
+  "menu-bar": {
+    "name": "菜单栏",
+    "description": "位于窗口顶部的横向菜单栏，空间不足时自动折叠进溢出菜单。",
+    "example": "放在卡片中的菜单栏",
+    "usage": "用 addMenu() 添加顶层菜单；调用 setBackgroundVisible(false) 可隐藏自带底色，便于嵌入标题栏或卡片。",
+    "usage_en": "Add menus with addMenu() and call setBackgroundVisible(false) to blend into a card or title bar. Overflowing menus move into a More button when space is tight."
+  },
+  "command-bar": {
+    "name": "命令栏",
+    "description": "排列常用操作按钮，宽度不足时自动收起到溢出菜单。",
+    "example": "自适应命令栏",
+    "usage": "空间不够时低优先级命令自动收进“更多”菜单；setLabelPosition() 控制图标旁的文字是否显示。"
+  },
+  "command-palette": {
+    "name": "命令面板",
+    "description": "输入关键词快速检索并执行命令。",
+    "height": 420,
+    "example": "查找并运行命令",
+    "usage": "用 addCommand() 注册 QAction；输入搜索词后用方向键选择，Enter 执行，Esc 关闭。"
+  },
+  "command-bar-flyout": {
+    "name": "浮动命令栏",
+    "description": "在目标控件附近弹出的快捷操作栏，可按需展开更多命令。",
+    "example": "照片的上下文操作",
+    "usage": "用 addPrimaryAction() 和 addSecondaryAction() 添加主要和次要操作；调用 showAt() 时可选择 Standard 或 Transient 显示模式。",
+    "usage_en": "Add commands with addPrimaryAction() and addSecondaryAction(), then pass Standard or Transient mode to showAt() to match click or context invocation."
+  },
+  "breadcrumb": {
+    "name": "面包屑导航",
+    "description": "展示当前页面层级路径，点击节点可快速跳转。",
+    "example": "两种尺寸",
+    "usage": "用 setItems() 设置路径，setBreadcrumbSize() 切换 Standard（20 px）或 Large（40 px）；点击节点触发 itemClicked。"
+  },
+  "navigation-view": {
+    "name": "导航视图",
+    "description": "提供左侧（或顶部）导航面板与右侧内容区的页面框架。",
+    "example": "页头、主区与页脚",
+    "usage": "用 setHeaderChromeWidget()、setMainChromeWidget() 与 setFooterChromeWidget() 放入导航控件，主区域页面通过 contentHost() 切换。",
+    "capture_size": "920x720"
+  },
+  "pivot": {
+    "name": "枢轴导航",
+    "description": "用于在同级页面间切换的标签式导航栏。",
+    "example": "切换页面",
+    "usage": "连接 currentChanged 信号，同步切换 StackContentHost 中的页面；禁用的标签可见但不可点击。",
+    "usage_en": "Connect currentChanged to switch pages in a StackContentHost; disabled tabs stay visible but cannot be selected."
+  },
+  "selector-bar": {
+    "name": "选择栏",
+    "description": "用横向选项卡切换当前视图或筛选分类。",
+    "example": "选择并切换页面",
+    "usage": "用 addItem() 添加选项，连接 currentChanged 或 selectionChanged 获取当前选中项并更新视图。",
+    "usage_en": "Add items with addItem() and handle currentChanged or selectionChanged to switch pages or filters."
+  },
+  "stepper": {
+    "name": "步骤导航",
+    "description": "展示多步骤任务的步骤序号、完成进度与异常状态。",
+    "capture_size": "1060x1000",
+    "example": "由应用控制步骤",
+    "usage": "点击步骤时发出 stepRequested 由应用决定是否跳转；用 setItemState() 标记完成或错误状态。"
+  },
+  "tab-view": {
+    "name": "标签页视图",
+    "description": "支持新增、关闭和拖拽重排的标签页栏，各页内容由应用自己管理。",
+    "description_en": "A tab bar with selection, closing, and drag reordering; pages are hosted by your app.",
+    "example": "标签页与页面",
+    "usage": "连接 currentChanged 同步切换 StackContentHost 页面；启用 setTabReorderEnabled(true) 后可监听 tabMoved 调整页面顺序。",
+    "usage_en": "Connect currentChanged to sync a StackContentHost, and handle tabMoved when setTabReorderEnabled(true) is on."
+  },
+  "annotated-scrollbar": {
+    "name": "标注滚动条",
+    "description": "带书签标记与悬停提示的滚动条，便于在长内容中快速定位。",
+    "example": "带标签的滚动范围",
+    "usage": "用 setLabels() 标记滚动条位置，setDetailLabelProvider() 返回悬停预览文字。"
+  },
+  "image-viewer": {
+    "name": "图片查看器",
+    "description": "支持以指针为中心缩放与拖拽平移的图片视图。",
+    "example": "平移和缩放图片",
+    "usage": "用 setPixmap() 或 setImage() 加载图片，默认按 ScaleDown 适配窗口；fitToView()、zoomToActualSize() 和 resetView() 可切换显示比例。",
+    "capture_size": "920x640"
+  },
+  "pips-pager": {
+    "name": "圆点分页器",
+    "description": "用分页圆点展示总页数并切换页面。",
+    "example": "与 FlipView 联动",
+    "usage": "用 setNumberOfPages() 设置总页数，可与 FlipView 的页码信号双向绑定联动翻页。",
+    "usage_en": "Set total pages with setNumberOfPages(), and connect current-page signals to keep it synced with FlipView."
+  },
+  "scrollbar": {
+    "name": "滚动条",
+    "description": "Fluent 样式滚动条，空闲时自动收窄为细条，悬停时自动加宽。",
+    "example": "水平与垂直",
+    "usage": "用法与 QScrollBar 一致，使用 setRange()、setPageStep() 和 setValue()。"
+  },
+  "scroll-view": {
+    "name": "滚动视图",
+    "description": "支持平滑滚动与缩放的内容容器。",
+    "example": "滚动与缩放",
+    "usage": "调用 setZoomMode(Enabled) 开启缩放并限定倍率上下限，可用 zoomBy() 和 resetZoom() 调整当前缩放。",
+    "capture_size": "920x640"
+  },
+  "avatar": {
+    "name": "头像",
+    "description": "用照片、首字母或状态角标表示用户或联系人。",
+    "description_en": "Displays a user photo, generated initials, and optional presence status.",
+    "example": "首字母与尺寸",
+    "usage": "未传入头像图片时自动提取姓名首字母显示，setAvatarSize() 提供四种预设尺寸。",
+    "usage_en": "Falls back to name initials when no image is set, with four size presets via setAvatarSize()."
+  },
+  "info-badge": {
+    "name": "信息徽章",
+    "description": "用数字、图标或小圆点表示提醒数量或状态。",
+    "example": "显示模式",
+    "usage": "默认根据传入内容自动切换圆点、图标或数字样式，也可通过 setDisplayMode() 显式固定。"
+  },
+  "info-bar": {
+    "name": "信息栏",
+    "description": "在页面内嵌展示提示、成功、警告或错误消息。",
+    "example": "不同级别",
+    "usage": "用 setSeverity() 切换消息级别，setTitle() 和 setMessage() 设置标题与正文。"
+  },
+  "progress-bar": {
+    "name": "进度条",
+    "description": "条形展示任务完成比例或不确定加载态。",
+    "example": "设置进度",
+    "usage": "用 setRange() 和 setValue() 更新进度，progressText() 返回格式化后的百分比文字。"
+  },
+  "progress-ring": {
+    "name": "进度环",
+    "description": "环形展示已知百分比进度或不确定加载动画。",
+    "description_en": "Shows determinate progress or an indeterminate loading spinner.",
+    "example": "三种尺寸",
+    "usage": "用 setRingSize() 选择尺寸，setIsActive(true) 启用旋转；动画启用时自动播放。",
+    "usage_en": "Pick a size with setRingSize() and start spinning with setIsActive(true) when indeterminate, Running, and motion policy allows animations."
+  },
+  "splash-screen": {
+    "name": "启动屏幕",
+    "description": "应用启动期间覆盖主区域，显示图标与加载进度。",
+    "height": 560,
+    "capture_size": "1060x1000",
+    "example": "应用启动",
+    "usage": "默认为 Branded 品牌启动样式，Simple 为居中加载圆环；加载完成后可调用 dismiss() 收起。"
+  },
+  "shimmer": {
+    "name": "加载占位",
+    "description": "内容尚未就绪时显示的骨架屏闪烁动画。",
+    "example": "内置模板",
+    "usage": "用 setShimmerTemplate() 选择图文卡片、头像行或文本块占位模板。"
+  },
+  "toast": {
+    "name": "轻提示",
+    "description": "不打断当前操作的轻量浮动通知，可附带一个快捷操作按钮。",
+    "height": 420,
+    "capture_size": "1060x1000",
+    "example": "操作反馈",
+    "usage": "调用 showToast() 弹出通知并配置消息级别、显示时长、弹出位置和可选操作按钮。"
+  },
+  "tooltip": {
+    "name": "工具提示",
+    "description": "鼠标悬停时在控件旁显示的简短说明气泡。",
+    "example": "悬停显示说明",
+    "usage": "用 setText() 设置提示文本，在鼠标移入/移出目标控件时显示或隐藏。"
+  },
+  "auto-suggest-box": {
+    "name": "建议输入框",
+    "description": "输入关键词时弹出候选列表的搜索框。",
+    "height": 420,
+    "example": "建议与提交",
+    "usage": "用 setSuggestions() 提供候选项；文本变化、点击候选与按下回车提交分别对应 textChangedWithReason、suggestionChosen 与 querySubmitted。",
+    "usage_en": "Populate items with setSuggestions(), and connect textChangedWithReason, suggestionChosen, and querySubmitted to handle typing, clicks, and search submission."
+  },
+  "tag-input": {
+    "name": "标签输入框",
+    "description": "将多个选项展示为可编辑、可删除的标签胶囊。",
+    "example": "选择和移除标签",
+    "usage": "用 setSuggestions() 提供补全候选，addItem() 添加标签，支持鼠标点击或退格键删除标签。"
+  },
+  "code-block": {
+    "name": "代码块",
+    "description": "只读语法高亮代码展示组件，支持折叠与一键复制。",
+    "capture_size": "1060x1000",
+    "example": "阅读和复制代码",
+    "usage": "用 setLanguage() 指定 C++、Python 或 QML 高亮（其他语言按纯文本显示），setCode() 传入代码；标题栏自带复制和折叠按钮。",
+    "usage_en": "Set C++, Python, or QML syntax highlighting via setLanguage() and provide text via setCode(). The header includes copy-all and collapse buttons."
+  },
+  "label": {
+    "name": "文本标签",
+    "description": "支持 Fluent 预设字号的文本标签。",
+    "example": "字号样式",
+    "usage": "用 setFluentTypography() 指定 Caption、Body、Subtitle 等预设字号，切换主题后保持一致。"
+  },
+  "line-edit": {
+    "name": "单行输入框",
+    "description": "Fluent 样式单行文本框，支持清空按钮与后缀图标/文本。",
+    "example": "单位与行内操作",
+    "usage": "用 setTrailingText() 显示单位，用 setTrailingWidget() 添加行内操作，并为输入框和清除按钮设置可访问名称。"
+  },
+  "number-box": {
+    "name": "数值输入框",
+    "description": "支持步进调节、表达式计算与拖拽调值的数值框。",
+    "sample": "number-box-spin-placement",
+    "example": "购买数量与小数位数",
+    "usage": "数量输入可用 Split 在数值两侧显示减号和加号。调用 setEmptyAllowed(false) 后，清空再提交会恢复上次的数值。用 setTrailingText() 显示单位。",
+    "usage_en": "Choose Split for minus and plus buttons on either side of a quantity. Use setEmptyAllowed(false) to restore the last value when a blank edit is committed. Use setTrailingText() to display a unit."
+  },
+  "password-box": {
+    "name": "密码输入框",
+    "description": "支持按需明文查看的密码输入框。",
+    "example": "读取密码",
+    "usage": "用 setPassword() 设置值、password() 读取值，passwordChanged 监听输入变化，显示按钮控制明文或掩码显示。",
+    "usage_en": "Use setPassword(), password(), and passwordChanged to manage input while toggling the reveal button between masked and visible text."
+  },
+  "text-edit": {
+    "name": "多行输入框",
+    "description": "支持按行数自动增高与滚动的多行文本框。",
+    "example": "按行数调整高度",
+    "usage": "默认开启高度自适应：用 setMinVisibleLines() 和 setMaxVisibleLines() 设定推荐行数范围，超出部分自动出现滚动条。",
+    "usage_en": "With auto-resize enabled by default, setMinVisibleLines() and setMaxVisibleLines() bound the preferred height while extra lines scroll."
+  },
+  "title-bar": {
+    "name": "标题栏",
+    "description": "支持自定义内容与拖拽区域的窗口标题栏。",
+    "example": "避开系统按钮",
+    "usage": "用 setSystemReservedLeadingWidth() / setSystemReservedTrailingWidth() 为系统窗口按钮预留空间，setContentWidget() 放入自定义控件。"
+  },
+  "window": {
+    "name": "窗口",
+    "description": "带自定义标题栏和 Mica / Acrylic 背景效果的顶层窗口。",
+    "height": 560,
+    "example": "设置窗口内容",
+    "usage": "用 setContentWidget() 放入主界面，setBackdropEffect() 请求 Mica/Acrylic 等背景效果，并通过 backdropState() 查询平台实际生效的状态。",
+    "usage_en": "Set window contents with setContentWidget(), request Mica or Acrylic via setBackdropEffect(), and read backdropState() to inspect the active platform backdrop."
+  },
+  "font-icon": {
+    "name": "字体图标",
+    "description": "显示内置 Fluent 图标或自定义字体里的图标。",
+    "example": "不同尺寸",
+    "usage": "默认按尺寸选用内置 Fluent 图标；调用 setFontFamily() 可改用应用注册的自定义图标字体（传空字符串即可恢复默认）。"
+  },
+  "transfer": {
+    "name": "双栏选择",
+    "description": "搜索条目，并在可选和已选列表间批量移动。",
+    "description_en": "Search items and move them between available and selected lists in bulk.",
+    "sample": "transfer-project-members",
+    "usage": "用 setModel() 绑定数据源，两栏共用这份数据。selectedKeys 决定已选栏的条目；移动操作只更新这些键，并跳过禁用项。",
+    "usage_en": "Call setModel() with one model owned by the application. selectedKeys determines which items appear in the selected list; moving items updates these keys and skips disabled rows."
+  }
+}

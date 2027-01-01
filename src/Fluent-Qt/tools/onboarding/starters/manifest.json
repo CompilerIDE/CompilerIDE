@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "cpp_ci_tag": "v1.12.3",
+  "templates": {
+    "cpp-existing-qt": {
+      "description": "A bounded FluentQt panel that can be added to an existing Qt Widgets project.",
+      "directory": "cpp-existing-qt",
+      "profile": "lite",
+      "shell_files": [
+        "ui/WorkspacePanel.h",
+        "ui/WorkspacePanel.cpp"
+      ],
+      "next_steps": [
+        "cmake -S . -B build",
+        "cmake --build build --parallel",
+        "ctest --test-dir build --output-on-failure"
+      ]
+    },
+    "cpp-monitor": {
+      "description": "A native C++ operations monitor with KPI cards, a LineChart latency view, a filterable DataGrid, and explicit application boundaries.",
+      "shared_directories": [
+        "cpp-common"
+      ],
+      "directory": "cpp-monitor",
+      "profile": "full",
+      "shell_files": [
+        "ui/shell/MainWindow.h",
+        "ui/shell/MainWindow.cpp"
+      ],
+      "next_steps": [
+        "cmake -S . -B build",
+        "cmake --build build --parallel",
+        "ctest --test-dir build --output-on-failure"
+      ]
+    },
+    "cpp-workbench": {
+      "description": "A responsive native C++ workbench with a maintained shell, replaceable primary page, application layers, tests, and CI.",
+      "shared_directories": [
+        "cpp-common"
+      ],
+      "directory": "cpp-workbench",
+      "profile": "full",
+      "shell_files": [
+        "ui/shell/MainWindow.h",
+        "ui/shell/MainWindow.cpp"
+      ],
+      "next_steps": [
+        "cmake -S . -B build",
+        "cmake --build build --parallel",
+        "ctest --test-dir build --output-on-failure"
+      ]
+    },
+    "pyside6-existing-qt": {
+      "description": "An embeddable FluentQt PySide6 panel with a small application boundary and test.",
+      "directory": "pyside6-existing-qt",
+      "profile": "lite",
+      "shell_files": [
+        "ui/workspace_panel.py"
+      ],
+      "next_steps": [
+        "python -m venv .venv",
+        "python -m pip install -e .",
+        "python -m unittest discover -s tests"
+      ]
+    },
+    "pyside6-monitor": {
+      "description": "A PySide6 operations monitor with KPI cards, a LineChart latency view, a filterable DataGrid, and the same product boundaries as C++.",
+      "shared_directories": [
+        "pyside6-common"
+      ],
+      "directory": "pyside6-monitor",
+      "profile": "full",
+      "shell_files": [
+        "ui/shell/main_window.py"
+      ],
+      "next_steps": [
+        "python -m venv .venv",
+        "python -m pip install -e .",
+        "python -m unittest discover -s tests"
+      ]
+    },
+    "pyside6-workbench": {
+      "description": "A responsive PySide6 workbench with the same maintained shell, replaceable primary page, and product boundaries.",
+      "shared_directories": [
+        "pyside6-common"
+      ],
+      "directory": "pyside6-workbench",
+      "profile": "full",
+      "shell_files": [
+        "ui/shell/main_window.py"
+      ],
+      "next_steps": [
+        "python -m venv .venv",
+        "python -m pip install -e .",
+        "python -m unittest discover -s tests"
+      ]
+    }
+  }
+}

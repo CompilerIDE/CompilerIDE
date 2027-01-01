@@ -1,0 +1,144 @@
+"""Form classes shared by generated Python, QUiLoader and Qt Designer."""
+from importlib import import_module
+
+from fluentqt_designer_catalog import PAGE_METHODS, WIDGETS, form_data_property
+
+_ENTRIES = {entry["name"]: entry for entry in WIDGETS}
+
+
+def __getattr__(name):
+    entry = _ENTRIES.get(name)
+    if entry is None:
+        raise AttributeError(name)
+    attributes = {"__module__": __name__}
+    if "adapter" in entry:
+        from fluentqt_designer_surfaces import CommandsButton, MessageButton, TimedMessageButton
+        base = {"Commands": CommandsButton, "Message": MessageButton, "TimedMessage": TimedMessageButton}[entry["adapter"]]
+        attributes["_entry"] = entry
+    else:
+        base = getattr(import_module(entry["python"]), entry["cpp"].split("::")[-1])
+    if entry.get("textConstructor"):
+        def __init__(self, parent=None):
+            base.__init__(self, "", parent)
+        attributes["__init__"] = __init__
+    if name == "FluentDateTimeRangePicker":
+        from PySide6.QtCore import Property, QDateTime, Qt
+
+        def iso_property(getter, setter):
+            def write(self, text):
+                value = QDateTime.fromString(text, Qt.DateFormat.ISODate)
+                if not text or value.isValid():
+                    setter(self, value)
+            return Property(str, lambda self: getter(self).toString(Qt.DateFormat.ISODate), write)
+
+        attributes["formStartDateTime"] = iso_property(base.startDateTime, base.setStartDateTime)
+        attributes["formEndDateTime"] = iso_property(base.endDateTime, base.setEndDateTime)
+    if name == "FluentAccordion":
+        from PySide6.QtCore import Slot
+        from PySide6.QtWidgets import QWidget
+        from fluentqt.layout import Expander
+
+        class WrappedPage(Expander):
+            pass
+
+        def insertFormSection(self, index, page):
+            section = page
+            if not isinstance(page, Expander):
+                section = WrappedPage(self)
+                section.setHeaderText(str(page.property("text") or page.objectName()))
+                section.setOwnedContentWidget(page)
+            self.insertOwnedItem(index, section)
+
+        @Slot(QWidget)
+        def addFormSection(self, page):
+            self.insertFormSection(self.count(), page)
+
+        def formSectionPage(self, index):
+            section = self.itemAt(index)
+            return section.contentWidget() if isinstance(section, WrappedPage) else section
+
+        def removeFormSection(self, index):
+            section = self.takeItem(index)
+            if isinstance(section, WrappedPage):
+                section.takeContentWidget()
+                section.deleteLater()
+
+        attributes.update(insertFormSection=insertFormSection, addFormSection=addFormSection,
+                          formSectionPage=formSectionPage, removeFormSection=removeFormSection)
+    if name in PAGE_METHODS:
+        from PySide6.QtCore import Slot
+        from PySide6.QtWidgets import QWidget
+
+        @Slot(QWidget)
+        def setFormPage(self, page):
+            getattr(self, PAGE_METHODS[name].replace("set", "setOwned", 1))(page)
+        attributes["setFormPage"] = setFormPage
+    data_property = form_data_property(entry)
+    if data_property == "formTable":
+        import json
+        from PySide6.QtCore import Property
+        from PySide6.QtGui import QStandardItem, QStandardItemModel
+
+        def set_table(self, data):
+            try:
+                table = json.loads(data) if data else {"headers": [], "rows": []}
+            except ValueError:
+                return
+            if not isinstance(table, dict) or not isinstance(table.get("rows"), list):
+                return
+            headers, rows = table.get("headers"), table["rows"]
+            if not all(isinstance(row, list) and all(isinstance(cell, str) for cell in row)
+                       for row in (headers, *rows)):
+                return
+            if not hasattr(self, "_form_model"):
+                self._form_model = QStandardItemModel(self)
+            self._form_model.clear()
+            self._form_model.setHorizontalHeaderLabels(headers)
+            for row in rows:
+                self._form_model.appendRow([QStandardItem(cell) for cell in row])
+            self.setModel(self._form_model)
+            self._form_table = data
+
+        attributes[data_property] = Property(str, lambda self: getattr(self, "_form_table", ""), set_table)
+    elif data_property:
+        from PySide6.QtCore import QPointF, Property, QStringListModel
+
+        def get_data(self):
+            return getattr(self, "_form_data", [])
+        def set_data(self, values):
+            self._form_data = list(values)
+            if data_property == "formSeries":
+                from fluentqt.charts import ChartData, ChartModel
+                if not hasattr(self, "_form_model"):
+                    self._form_model = ChartModel(self)
+                self._form_model.setName(values[0] if values else "")
+                points = [QPointF(i, float(v)) for i, v in enumerate(values[1:], 1)]
+                self._form_model.setDataSnapshot(ChartData.fromPoints(points))
+                self.setModel(self._form_model)
+            elif name == "FluentListView":
+                if not hasattr(self, "_form_model"):
+                    self._form_model = QStringListModel(self)
+                self._form_model.setStringList(values)
+                self.setModel(self._form_model)
+            elif name == "FluentBreadcrumb":
+                self.setItems(values)
+            else:
+                self.clearItems()
+                for text in values:
+                    self.addItem(text)
+        attributes[data_property] = Property("QStringList", get_data, set_data)
+    widget = type(name, (base,), attributes)
+    globals()[name] = widget
+    return widget
+
+
+def available_widgets():
+    """Skip only optional bindings absent from this installation."""
+    for entry in WIDGETS:
+        try:
+            widget = globals().get(entry["name"]) or __getattr__(entry["name"])
+        except ModuleNotFoundError as exc:
+            if entry.get("extension") and exc.name == entry["python"]:
+                continue
+            raise
+        yield entry, widget

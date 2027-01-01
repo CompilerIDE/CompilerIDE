@@ -1,0 +1,105 @@
+#ifndef FLUENT_SCROLLING_OVERSCROLLCONTROLLER_H
+#define FLUENT_SCROLLING_OVERSCROLLCONTROLLER_H
+
+#include <functional>
+
+#include <QObject>
+#include <QPointer>
+
+class QWidget;
+class QScrollBar;
+class QWheelEvent;
+class QVariantAnimation;
+class QTimer;
+
+namespace fluent::scrolling {
+
+/**
+ * @brief Shared single-axis elastic overscroll and bounce-back controller for scrollable views.
+ * Views forward wheelEvent() to handleWheel() with range/scroll hooks and offset rendering by value().
+ * zh_CN: 滚动视图共享的单轴弹性过冲与回弹状态机；视图将 wheelEvent() 交给 handleWheel() 并按 value() 渲染偏移。
+ */
+class OverscrollController : public QObject {
+    Q_OBJECT
+public:
+    /**
+     * @brief Host-supplied callbacks describing the view's scrolling specifics.
+     * zh_CN: 宿主提供的回调，描述视图各自的滚动细节。
+     */
+    struct Hooks {
+        /// Returns the active-axis scrollbar used for boundary checks. zh_CN: 当前轴用于边界判定的滚动条。
+        std::function<QScrollBar*()> scrollBar;
+        /// Optional horizontal range for pixel panning in a vertically scrolling view.
+        /// zh_CN: 纵向视图可选的横向范围，用于横向像素滚动。
+        std::function<QScrollBar*()> horizontalScrollBar;
+        /// Performs an in-range scroll of scrollPx pixels on the active axis; returns whether it moved.
+        /// zh_CN: 在当前轴执行 scrollPx 像素的范围内滚动；返回是否发生移动。
+        std::function<bool(qreal scrollPx)> normalScroll;
+        /// Called when the rendered offset changes so the host can repaint / sync chrome.
+        /// zh_CN: 渲染偏移变化时调用，使宿主重绘 / 同步滚动条 chrome。
+        std::function<void()> onOverscrollChanged;
+        /// Default wheel handling when the gesture is not an overscroll case (may be empty → ignore).
+        /// zh_CN: 非 overscroll 情形下的默认滚轮处理（可为空 → ignore）。
+        std::function<void(QWheelEvent*)> fallbackWheel;
+        /// True when the active scroll axis is horizontal (default vertical). zh_CN: 当前滚动轴是否为横向（默认纵向）。
+        std::function<bool()> isHorizontal;
+    };
+
+    /**
+     * @param viewport       The view's viewport (parenting / lifetime only).
+     * @param discreteStepPx Pixels scrolled per mouse-wheel notch (delta 120).
+     */
+    OverscrollController(QWidget* viewport, qreal discreteStepPx, Hooks hooks, QObject* parent = nullptr);
+
+    /// Current overscroll offset in pixels for the active axis (0 when settled).
+    /// zh_CN: 当前轴的 overscroll 偏移像素（静止时为 0）。
+    qreal value() const { return m_overscroll; }
+
+    bool isOverscrollEnabled() const { return m_overscrollEnabled; }
+    void setOverscrollEnabled(bool enabled);
+
+    bool isScrollChainingEnabled() const { return m_chaining; }
+    void setScrollChainingEnabled(bool enabled);
+
+    /// Runs the wheel state machine and sets accept/ignore on the event.
+    /// zh_CN: 运行滚轮状态机，并在事件上设置 accept/ignore。
+    void handleWheel(QWheelEvent* event);
+
+    /// Animates the active-axis overscroll back to zero. zh_CN: 把当前轴 overscroll 动画回到 0。
+    void startBounceBack();
+
+    /// Stops any in-flight bounce and settles at the boundary immediately (no animation).
+    /// Useful when the scroll axis changes. zh_CN: 立即停止回弹并落到边界（无动画），用于滚动轴改变时。
+    void cancel();
+
+private:
+    void notifyChanged(); // Host repaint / chrome sync.
+    bool horizontal() const;
+    void resetNoPhaseCluster();
+    void resetNoPhaseBoundaryBounce();
+
+    QWidget* m_viewport = nullptr;
+    qreal m_step = 0.0;
+    Hooks m_hooks;
+    QPointer<QScrollBar> m_observedScrollBar;
+    QMetaObject::Connection m_scrollValueConnection;
+
+    qreal m_overscroll = 0.0;
+    bool m_overscrollEnabled = true;
+    bool m_chaining = false;
+
+    QVariantAnimation* m_bounceAnim = nullptr;
+    QTimer* m_bounceTimer = nullptr;
+
+    // NoPhaseDiscrete (mouse wheel / RDP) cluster + boundary-bounce arming state.
+    // zh_CN: NoPhaseDiscrete（鼠标滚轮 / RDP）成簇与边界回弹预备状态。
+    qint64 m_lastNoPhaseTs = 0;
+    qreal m_clusterAccum = 0.0;
+    int m_clusterDir = 0;
+    int m_noPhaseBoundaryDir = 0;
+    bool m_noPhaseBounceArmed = false;
+};
+
+} // namespace fluent::scrolling
+
+#endif // FLUENT_SCROLLING_OVERSCROLLCONTROLLER_H

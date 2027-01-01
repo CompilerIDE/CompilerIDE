@@ -1,0 +1,1187 @@
+#include "compatibility/QtCompat.h"
+#include <QAbstractAnimation>
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QImage>
+#include <QLabel>
+#include <QItemSelectionModel>
+#include <QPainter>
+#include <QScrollBar>
+#include <QStandardItemModel>
+#include <QStringListModel>
+#include <QTimer>
+#include <QVariantAnimation>
+#include <QtTest/QSignalSpy>
+#include <QtTest/QTest>
+
+#include <functional>
+#include <gtest/gtest.h>
+#include <utility>
+
+#include "FluentGridItemDelegate.h"
+#include "QtTestEnvironment.h"
+#include "components/collections/GridView.h"
+#include "components/foundation/ThemeRegistry.h"
+#include "components/scrolling/ScrollBar.h"
+#include "design/Spacing.h"
+#include "design/Typography.h"
+
+using namespace fluent::collections;
+using namespace fluent;
+
+namespace {
+
+void sendDragMove(QWidget* target, const QPoint& position)
+{
+    // QWidget QTest moves may use the native cursor, losing the synthetic held button.
+    // zh_CN: QWidget 的 QTest 移动可能走原生光标路径，丢失合成的按键按住状态。
+    FLUENT_MAKE_MOUSE_EVENT(event, QEvent::MouseMove, target, position, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(target, &event);
+}
+
+/** 业务组装：为 GridView 挂上 Fluent 网格项代理。 */
+void attachFluentDelegate(GridView* gv)
+{
+    gv->setItemDelegate(new gridview_test::FluentGridItemDelegate(static_cast<fluent::FluentElement*>(gv), gv, gv));
+}
+
+/** 创建 QStringListModel，setModel + attachFluentDelegate。 */
+QStringListModel* attachStringListModel(GridView* gv, const QStringList& rows = {})
+{
+    auto* m = new QStringListModel(rows, gv);
+    gv->setModel(m);
+    attachFluentDelegate(gv);
+    return m;
+}
+
+QString itemText(GridView* gv, int index)
+{
+    const auto* m = gv->model();
+    if (!m || index < 0 || index >= m->rowCount())
+        return {};
+    return m->index(index, 0).data(Qt::DisplayRole).toString();
+}
+
+QStringList modelTexts(const QAbstractItemModel* model)
+{
+    QStringList texts;
+    if (!model)
+        return texts;
+    for (int row = 0; row < model->rowCount(); ++row)
+        texts << model->index(row, 0).data(Qt::DisplayRole).toString();
+    return texts;
+}
+
+QStandardItemModel* attachStandardModel(GridView* gv, const QStringList& rows)
+{
+    auto* model = new QStandardItemModel(gv);
+    for (const QString& row : rows)
+        model->appendRow(new QStandardItem(row));
+    gv->setModel(model);
+    attachFluentDelegate(gv);
+    return model;
+}
+
+void showOffscreen(QWidget* window)
+{
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    window->show();
+    QTest::qWait(50);
+}
+
+QList<QVariantAnimation*> activeDragAnimations(const GridView* gv)
+{
+    QList<QVariantAnimation*> animations;
+    for (auto* anim : gv->findChildren<QVariantAnimation*>()) {
+        if (anim->state() != QAbstractAnimation::Running)
+            continue;
+        if (!anim->startValue().canConvert<QPointF>() || !anim->endValue().canConvert<QPointF>()) {
+            continue;
+        }
+        animations.append(anim);
+    }
+    return animations;
+}
+
+class ResizeSyncFilter : public QObject {
+public:
+    ResizeSyncFilter(QObject* parent, std::function<void()> callback) : QObject(parent), m_callback(std::move(callback))
+    {}
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Show) {
+            QTimer::singleShot(0, this, [this]() {
+                if (m_callback)
+                    m_callback();
+            });
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::function<void()> m_callback;
+};
+
+class FluentTestWindow : public QWidget, public fluent::FluentElement {
+public:
+    using QWidget::QWidget;
+    void onThemeUpdated() override
+    {
+        const auto& c = themeColors();
+        setStyleSheet(QString("background-color: %1;").arg(c.bgCanvas.name()));
+    }
+};
+
+} // namespace
+
+class GridViewTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        window = new FluentTestWindow();
+        window->resize(600, 600);
+        window->setMinimumSize(320, 240);
+        window->setWindowTitle("Fluent GridView Test");
+        window->onThemeUpdated();
+    }
+
+    void TearDown() override { delete window; }
+
+    FluentTestWindow* window;
+};
+
+// ── 选择模式 ──────────────────────────────────────────────────────────────────
+
+TEST_F(GridViewTest, DefaultEditTriggersDisabled)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_EQ(gv->editTriggers(), QAbstractItemView::NoEditTriggers);
+}
+
+// ── 选中 API ──────────────────────────────────────────────────────────────────
+
+TEST_F(GridViewTest, SingleSelection)
+{
+    GridView* gv = new GridView(window);
+    attachStringListModel(gv, {"A", "B", "C"});
+
+    EXPECT_EQ(gv->selectedIndex(), -1);
+
+    gv->setSelectedIndex(1);
+    EXPECT_EQ(gv->selectedIndex(), 1);
+
+    gv->setSelectedIndex(-1);
+    EXPECT_EQ(gv->selectedIndex(), -1);
+    gv->setSelectedIndex(1);
+    ASSERT_EQ(gv->selectedIndex(), 1);
+    gv->setSelectedIndex(99);
+    EXPECT_EQ(gv->selectedIndex(), -1);
+}
+
+TEST_F(GridViewTest, SelectedRowsSortedAscending)
+{
+    GridView* gv = new GridView(window);
+    attachStringListModel(gv, {"A", "B", "C", "D"});
+    gv->setSelectionMode(SelectionMode::Multiple);
+
+    const QModelIndex i0 = gv->model()->index(0, 0);
+    const QModelIndex i2 = gv->model()->index(2, 0);
+    gv->selectionModel()->select(i2, QItemSelectionModel::Select);
+    gv->selectionModel()->select(i0, QItemSelectionModel::Select);
+
+    QList<int> rows = gv->selectedRows();
+    ASSERT_EQ(rows.size(), 2);
+    EXPECT_EQ(rows.at(0), 0);
+    EXPECT_EQ(rows.at(1), 2);
+}
+
+// ── Viewport hover ────────────────────────────────────────────────────────────
+
+TEST_F(GridViewTest, ViewportHoveredSignal)
+{
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(10, 10, 400, 400);
+
+    EXPECT_FALSE(gv->viewportHovered());
+
+    QSignalSpy spy(gv, &GridView::viewportHoveredChanged);
+    FLUENT_MAKE_ENTER_EVENT(enterEv, 5, 5);
+    QApplication::sendEvent(gv, &enterEv);
+    EXPECT_TRUE(gv->viewportHovered());
+    EXPECT_EQ(spy.count(), 1);
+
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(gv, &leave);
+    EXPECT_FALSE(gv->viewportHovered());
+    EXPECT_EQ(spy.count(), 2);
+}
+
+// ── Grid 特有属性 ─────────────────────────────────────────────────────────────
+
+TEST_F(GridViewTest, SetCellSize)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_EQ(gv->cellSize(), QSize(112, 112));
+    QSignalSpy spy(gv, &GridView::cellSizeChanged);
+    gv->setCellSize(QSize(150, 150));
+    EXPECT_EQ(gv->cellSize(), QSize(150, 150));
+    EXPECT_EQ(spy.count(), 1);
+
+    // gridSize = cellSize + spacing
+    EXPECT_EQ(gv->gridSize(), QSize(150 + gv->horizontalSpacing(), 150 + gv->verticalSpacing()));
+
+    // 重复设置不触发信号
+    gv->setCellSize(QSize(150, 150));
+    EXPECT_EQ(spy.count(), 1);
+}
+
+TEST_F(GridViewTest, SetHorizontalSpacing)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_EQ(gv->horizontalSpacing(), 4);
+    QSignalSpy spy(gv, &GridView::horizontalSpacingChanged);
+    gv->setHorizontalSpacing(8);
+    EXPECT_EQ(gv->horizontalSpacing(), 8);
+    EXPECT_EQ(spy.count(), 1);
+    EXPECT_EQ(gv->gridSize().width(), gv->cellSize().width() + 8);
+}
+
+TEST_F(GridViewTest, SetVerticalSpacing)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_EQ(gv->verticalSpacing(), 4);
+    QSignalSpy spy(gv, &GridView::verticalSpacingChanged);
+    gv->setVerticalSpacing(12);
+    EXPECT_EQ(gv->verticalSpacing(), 12);
+    EXPECT_EQ(spy.count(), 1);
+    EXPECT_EQ(gv->gridSize().height(), gv->cellSize().height() + 12);
+}
+
+TEST_F(GridViewTest, SetMaxColumns)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_EQ(gv->maxColumns(), 0);
+    QSignalSpy spy(gv, &GridView::maxColumnsChanged);
+    gv->setMaxColumns(3);
+    EXPECT_EQ(gv->maxColumns(), 3);
+    EXPECT_EQ(spy.count(), 1);
+
+    gv->setMaxColumns(3);
+    EXPECT_EQ(spy.count(), 1);
+}
+
+TEST_F(GridViewTest, ScrollChainingPropertyControlsBoundaryWheel)
+{
+    auto* gv = new GridView(window);
+    gv->setGeometry(0, 0, 240, 120);
+    gv->setCellSize(QSize(100, 80));
+    gv->setMaxColumns(2);
+    QStringList rows;
+    for (int i = 0; i < 20; ++i)
+        rows << QStringLiteral("Item %1").arg(i);
+    attachStringListModel(gv, rows);
+    showOffscreen(window);
+    gv->doItemsLayout();
+    QTest::qWait(20);
+
+    ASSERT_GT(gv->verticalScrollBar()->maximum(), 0);
+    gv->verticalScrollBar()->setValue(gv->verticalScrollBar()->minimum());
+    EXPECT_FALSE(gv->isScrollChainingEnabled());
+
+    QSignalSpy spy(gv, &GridView::scrollChainingEnabledChanged);
+    gv->setScrollChainingEnabled(true);
+    EXPECT_TRUE(gv->isScrollChainingEnabled());
+    EXPECT_EQ(spy.count(), 1);
+    gv->setScrollChainingEnabled(true);
+    EXPECT_EQ(spy.count(), 1);
+
+    const QPoint wheelPoint = gv->viewport()->rect().center();
+    FLUENT_MAKE_WHEEL_EVENT(chainedWheel, wheelPoint.x(), wheelPoint.y(), 120, Qt::NoModifier);
+    chainedWheel.setAccepted(false);
+    QApplication::sendEvent(gv->viewport(), &chainedWheel);
+    EXPECT_FALSE(chainedWheel.isAccepted());
+    EXPECT_EQ(gv->verticalScrollBar()->value(), gv->verticalScrollBar()->minimum());
+
+    gv->setScrollChainingEnabled(false);
+    FLUENT_MAKE_WHEEL_EVENT(containedWheel, wheelPoint.x(), wheelPoint.y(), 120, Qt::NoModifier);
+    containedWheel.setAccepted(false);
+    QApplication::sendEvent(gv->viewport(), &containedWheel);
+    EXPECT_TRUE(containedWheel.isAccepted());
+}
+
+TEST_F(GridViewTest, WheelPassesThroughWhenContentFits)
+{
+    auto* gv = new GridView(window);
+    gv->setGeometry(0, 0, 300, 220);
+    gv->setCellSize(QSize(100, 80));
+    gv->setMaxColumns(2);
+    attachStringListModel(gv, {QStringLiteral("A"), QStringLiteral("B")});
+    showOffscreen(window);
+    gv->doItemsLayout();
+    QTest::qWait(20);
+
+    ASSERT_EQ(gv->verticalScrollBar()->maximum(), gv->verticalScrollBar()->minimum());
+
+    const QPoint wheelPoint = gv->viewport()->rect().center();
+    FLUENT_MAKE_WHEEL_EVENT(wheel, wheelPoint.x(), wheelPoint.y(), -120, Qt::NoModifier);
+    wheel.setAccepted(false);
+    QApplication::sendEvent(gv->viewport(), &wheel);
+    EXPECT_FALSE(wheel.isAccepted());
+}
+
+// ── 容器属性 ──────────────────────────────────────────────────────────────────
+
+TEST_F(GridViewTest, SetFontRole)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_EQ(gv->fontRole(), Typography::FontRole::Body);
+    QSignalSpy spy(gv, SIGNAL(fontRoleChanged()));
+    gv->setFontRole(Typography::FontRole::Subtitle);
+    EXPECT_EQ(gv->fontRole(), Typography::FontRole::Subtitle);
+    EXPECT_EQ(spy.count(), 1);
+}
+
+TEST_F(GridViewTest, SetBorderVisible)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_TRUE(gv->borderVisible());
+    EXPECT_TRUE(gv->isBorderVisible());
+    QSignalSpy spy(gv, &GridView::borderVisibleChanged);
+    gv->setBorderVisible(false);
+    EXPECT_FALSE(gv->borderVisible());
+    EXPECT_FALSE(gv->isBorderVisible());
+    EXPECT_EQ(spy.count(), 1);
+
+    gv->setBorderVisible(false);
+    EXPECT_EQ(spy.count(), 1);
+}
+
+TEST_F(GridViewTest, BackgroundVisibleProperty)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_TRUE(gv->backgroundVisible());
+    EXPECT_TRUE(gv->isBackgroundVisible());
+    QSignalSpy spy(gv, &GridView::backgroundVisibleChanged);
+    gv->setBackgroundVisible(false);
+    EXPECT_FALSE(gv->backgroundVisible());
+    EXPECT_FALSE(gv->isBackgroundVisible());
+    EXPECT_EQ(spy.count(), 1);
+    gv->setBackgroundVisible(false);
+    EXPECT_EQ(spy.count(), 1);
+}
+
+TEST_F(GridViewTest, SetPlaceholderText)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_TRUE(gv->placeholderText().isEmpty());
+    QSignalSpy spy(gv, &GridView::placeholderTextChanged);
+    gv->setPlaceholderText("No items");
+    EXPECT_EQ(gv->placeholderText(), "No items");
+    EXPECT_EQ(spy.count(), 1);
+
+    gv->setPlaceholderText("No items");
+    EXPECT_EQ(spy.count(), 1);
+}
+
+TEST_F(GridViewTest, HeaderTextUpdatesLabelAndVisibility)
+{
+    GridView view;
+    view.setAttribute(Qt::WA_DontShowOnScreen);
+    view.resize(400, 400);
+    view.show();
+    EXPECT_TRUE(view.headerText().isEmpty());
+    QSignalSpy changes(&view, &GridView::headerTextChanged);
+    view.setHeaderText("Grid Header");
+    auto* label = view.findChild<QLabel*>();
+    ASSERT_NE(label, nullptr);
+    EXPECT_TRUE(label->isVisible());
+    EXPECT_EQ(view.headerText(), "Grid Header");
+    EXPECT_EQ(label->text(), view.headerText());
+    EXPECT_EQ(changes.count(), 1);
+    view.setHeaderText("Grid Header");
+    EXPECT_EQ(changes.count(), 1);
+    view.setHeaderText({});
+    EXPECT_FALSE(label->isVisible());
+    EXPECT_EQ(changes.count(), 2);
+}
+
+TEST_F(GridViewTest, ReorderEnabledPointerClicksPreserveInheritedSignal)
+{
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    auto* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Multiple);
+    gv->setCanReorderItems(true);
+    attachStringListModel(gv, {"A", "B", "C"});
+    window->show();
+    QTest::qWait(50);
+
+    QSignalSpy inheritedPressSpy(gv, &QAbstractItemView::pressed);
+    QSignalSpy inheritedClickSpy(gv, &QAbstractItemView::clicked);
+    QSignalSpy itemClickSpy(gv, &GridView::itemClicked);
+    const QModelIndex index = gv->model()->index(1, 0);
+    const QPoint point = gv->visualRect(index).center();
+
+    // The first click uses QListView's normal path.
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QApplication::processEvents();
+    ASSERT_EQ(inheritedPressSpy.count(), 1);
+    EXPECT_EQ(qvariant_cast<QModelIndex>(inheritedPressSpy.at(0).at(0)), index);
+    ASSERT_EQ(inheritedClickSpy.count(), 1);
+    EXPECT_EQ(qvariant_cast<QModelIndex>(inheritedClickSpy.at(0).at(0)), index);
+    ASSERT_EQ(itemClickSpy.count(), 1);
+    EXPECT_EQ(itemClickSpy.at(0).at(0).toInt(), index.row());
+
+    inheritedPressSpy.clear();
+    inheritedClickSpy.clear();
+    itemClickSpy.clear();
+
+    // The second click is intercepted to preserve the selected set for a
+    // potential multi-item drag, but it is still a click when no drag occurs.
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QApplication::processEvents();
+    ASSERT_EQ(inheritedPressSpy.count(), 1);
+    EXPECT_EQ(qvariant_cast<QModelIndex>(inheritedPressSpy.at(0).at(0)), index);
+    ASSERT_EQ(inheritedClickSpy.count(), 1);
+    EXPECT_EQ(qvariant_cast<QModelIndex>(inheritedClickSpy.at(0).at(0)), index);
+    ASSERT_EQ(itemClickSpy.count(), 1);
+    EXPECT_EQ(itemClickSpy.at(0).at(0).toInt(), index.row());
+}
+
+TEST_F(GridViewTest, ReorderEnabledProgrammaticSelectionPreservesInheritedClick)
+{
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    auto* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Multiple);
+    gv->setCanReorderItems(true);
+    attachStringListModel(gv, {"A", "B", "C"});
+    window->show();
+    QTest::qWait(50);
+
+    const QModelIndex index = gv->model()->index(1, 0);
+    gv->selectionModel()->select(index, QItemSelectionModel::Select);
+    ASSERT_TRUE(gv->selectionModel()->isSelected(index));
+
+    QSignalSpy inheritedPressSpy(gv, &QAbstractItemView::pressed);
+    QSignalSpy inheritedClickSpy(gv, &QAbstractItemView::clicked);
+    QSignalSpy itemClickSpy(gv, &GridView::itemClicked);
+
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, gv->visualRect(index).center());
+    QApplication::processEvents();
+
+    ASSERT_EQ(inheritedPressSpy.count(), 1);
+    EXPECT_EQ(qvariant_cast<QModelIndex>(inheritedPressSpy.at(0).at(0)), index);
+    ASSERT_EQ(inheritedClickSpy.count(), 1);
+    EXPECT_EQ(qvariant_cast<QModelIndex>(inheritedClickSpy.at(0).at(0)), index);
+    ASSERT_EQ(itemClickSpy.count(), 1);
+    EXPECT_EQ(itemClickSpy.at(0).at(0).toInt(), index.row());
+}
+
+TEST_F(GridViewTest, FluentScrollBarExists)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_NE(gv->verticalFluentScrollBar(), nullptr);
+}
+
+TEST_F(GridViewTest, SelectionQueriesAreSafeWithoutModel)
+{
+    GridView* gv = new GridView(window);
+
+    EXPECT_EQ(gv->model(), nullptr);
+    EXPECT_EQ(gv->selectedIndex(), -1);
+    EXPECT_TRUE(gv->selectedRows().isEmpty());
+    gv->setSelectedIndex(0);
+    EXPECT_EQ(gv->selectedIndex(), -1);
+}
+
+TEST_F(GridViewTest, SelectionQueriesAreSafeAfterExternalModelDestruction)
+{
+    GridView* gv = new GridView(window);
+    auto* model = new QStringListModel({"External"});
+    gv->setModel(model);
+
+    delete model;
+
+    EXPECT_EQ(gv->model(), nullptr);
+    EXPECT_EQ(gv->selectedIndex(), -1);
+    EXPECT_TRUE(gv->selectedRows().isEmpty());
+    gv->setSelectedIndex(0);
+    EXPECT_EQ(gv->selectedIndex(), -1);
+}
+
+TEST_F(GridViewTest, IconModeAndWrapping)
+{
+    GridView* gv = new GridView(window);
+    EXPECT_EQ(gv->viewMode(), QListView::IconMode);
+    EXPECT_TRUE(gv->isWrapping());
+    EXPECT_EQ(gv->movement(), QListView::Static);
+    EXPECT_EQ(gv->resizeMode(), QListView::Adjust);
+}
+
+// ── 列布局测试 ────────────────────────────────────────────────────────────────
+
+TEST_F(GridViewTest, ColumnsChangeOnResize)
+{
+    // 调整容器宽度后列数应改变
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    attachStringListModel(gv, {"A", "B", "C", "D", "E", "F", "G", "H"});
+    window->show();
+    QTest::qWait(50);
+
+    // 600px → ~5 列：item 5 (index 4) 应在第一行
+    QRect r4_wide = gv->visualRect(gv->model()->index(4, 0));
+    QRect r0_wide = gv->visualRect(gv->model()->index(0, 0));
+    EXPECT_EQ(gv->gridSize(), QSize(116, 116));
+    EXPECT_EQ(r4_wide.top(), r0_wide.top());
+    EXPECT_GT(gv->visualRect(gv->model()->index(5, 0)).top(), r0_wide.top());
+
+    // 缩窄到 360px → ~3 列：item 4 (index 3) 应在第二行
+    gv->setGeometry(0, 0, 360, 400);
+    QTest::qWait(50);
+    QRect r3_narrow = gv->visualRect(gv->model()->index(3, 0));
+    QRect r0_narrow = gv->visualRect(gv->model()->index(0, 0));
+    EXPECT_GT(r3_narrow.top(), r0_narrow.top());
+}
+
+TEST_F(GridViewTest, CellSizeAffectsColumns)
+{
+    // 大 cellSize 导致更少列数
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 500, 400);
+    gv->setCellSize(QSize(200, 150));
+    gv->setHorizontalSpacing(8);
+    attachStringListModel(gv, {"A", "B", "C", "D", "E", "F"});
+    window->show();
+    QTest::qWait(50);
+
+    // gridSize = 200+8 = 208, 500/208 = 2 列
+    // item 2 (index 1) 应在第一行，item 3 (index 2) 应在第二行
+    QRect r1 = gv->visualRect(gv->model()->index(1, 0));
+    QRect r0 = gv->visualRect(gv->model()->index(0, 0));
+    QRect r2 = gv->visualRect(gv->model()->index(2, 0));
+    EXPECT_EQ(r1.top(), r0.top());
+    EXPECT_GT(r2.top(), r0.top());
+}
+
+// ── Drag reorder tests ────────────────────────────────────────────────────────
+
+TEST_F(GridViewTest, CanReorderItemsChangesOnlyOnTransitions)
+{
+    GridView view;
+    EXPECT_FALSE(view.canReorderItems());
+    QSignalSpy spy(&view, &GridView::canReorderItemsChanged);
+    int expectedSignals = 0;
+    for (const bool enabled : {true, true, false, false}) {
+        SCOPED_TRACE(enabled);
+        expectedSignals += view.canReorderItems() != enabled;
+        view.setCanReorderItems(enabled);
+        EXPECT_EQ(view.canReorderItems(), enabled);
+        EXPECT_EQ(spy.count(), expectedSignals);
+    }
+}
+
+// ── Selection mode enum mapping to Qt ─────────────────────────────────────────
+
+TEST_F(GridViewTest, SelectionModesMapToQt)
+{
+    struct Mapping {
+        SelectionMode mode;
+        QAbstractItemView::SelectionMode qtMode;
+    };
+    const Mapping modes[] = {
+        {SelectionMode::None, QAbstractItemView::NoSelection},
+        {SelectionMode::Single, QAbstractItemView::SingleSelection},
+        {SelectionMode::Multiple, QAbstractItemView::MultiSelection},
+        {SelectionMode::Extended, QAbstractItemView::ExtendedSelection},
+    };
+    for (const auto& mode : modes) {
+        SCOPED_TRACE(static_cast<int>(mode.mode));
+        GridView view(window);
+        attachStringListModel(&view, {"A", "B", "C"});
+        EXPECT_EQ(view.selectionMode(), SelectionMode::Single);
+        QSignalSpy spy(&view, &GridView::selectionModeChanged);
+        view.setSelectionMode(SelectionMode::Single);
+        EXPECT_EQ(spy.count(), 0);
+
+        const int changes = mode.mode == SelectionMode::Single ? 0 : 1;
+        view.setSelectionMode(mode.mode);
+        EXPECT_EQ(view.selectionMode(), mode.mode);
+        EXPECT_EQ(static_cast<QAbstractItemView*>(&view)->selectionMode(), mode.qtMode);
+        EXPECT_EQ(spy.count(), changes);
+        view.setSelectionMode(mode.mode);
+        EXPECT_EQ(spy.count(), changes);
+
+        view.setSelectionMode(SelectionMode::Single);
+        EXPECT_EQ(view.selectionMode(), SelectionMode::Single);
+        EXPECT_EQ(static_cast<QAbstractItemView*>(&view)->selectionMode(), QAbstractItemView::SingleSelection);
+        EXPECT_EQ(spy.count(), 2 * changes);
+    }
+}
+
+// ── Multiple selection behavior ───────────────────────────────────────────────
+
+TEST_F(GridViewTest, MultipleSelectionClickToggle)
+{
+    // In Multiple mode, clicking an item toggles it without affecting others
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Multiple);
+    attachStringListModel(gv, {"A", "B", "C", "D"});
+    window->show();
+    QTest::qWait(50);
+
+    // Click item 0
+    QRect r0 = gv->visualRect(gv->model()->index(0, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r0.center());
+    QTest::qWait(20);
+
+    // Click item 2 — both 0 and 2 selected
+    QRect r2 = gv->visualRect(gv->model()->index(2, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r2.center());
+    QTest::qWait(20);
+
+    QList<int> sel = gv->selectedRows();
+    EXPECT_EQ(sel.size(), 2);
+    EXPECT_TRUE(sel.contains(0));
+    EXPECT_TRUE(sel.contains(2));
+
+    // Click item 0 again — deselects it, only 2 remains
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r0.center());
+    QTest::qWait(20);
+
+    sel = gv->selectedRows();
+    EXPECT_EQ(sel.size(), 1);
+    EXPECT_EQ(sel.at(0), 2);
+}
+
+TEST_F(GridViewTest, ExtendedSelectionShiftClick)
+{
+    // In Extended mode, Shift+click selects a range
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Extended);
+    attachStringListModel(gv, {"A", "B", "C", "D", "E"});
+    window->show();
+    QTest::qWait(50);
+
+    // Click item 1
+    QRect r1 = gv->visualRect(gv->model()->index(1, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r1.center());
+    QTest::qWait(20);
+
+    // Shift+click item 3 — selects range [1,3]
+    QRect r3 = gv->visualRect(gv->model()->index(3, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::ShiftModifier, r3.center());
+    QTest::qWait(20);
+
+    QList<int> sel = gv->selectedRows();
+    EXPECT_EQ(sel.size(), 3);
+    EXPECT_TRUE(sel.contains(1));
+    EXPECT_TRUE(sel.contains(2));
+    EXPECT_TRUE(sel.contains(3));
+}
+
+TEST_F(GridViewTest, ExtendedSelectionCtrlClick)
+{
+    // In Extended mode, Ctrl+click adds individual items
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Extended);
+    attachStringListModel(gv, {"A", "B", "C", "D"});
+    window->show();
+    QTest::qWait(50);
+
+    QRect r0 = gv->visualRect(gv->model()->index(0, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r0.center());
+    QTest::qWait(20);
+
+    // Ctrl+click item 3
+    QRect r3 = gv->visualRect(gv->model()->index(3, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::ControlModifier, r3.center());
+    QTest::qWait(20);
+
+    QList<int> sel = gv->selectedRows();
+    EXPECT_EQ(sel.size(), 2);
+    EXPECT_TRUE(sel.contains(0));
+    EXPECT_TRUE(sel.contains(3));
+}
+
+TEST_F(GridViewTest, ExtendedSelectionPlainClickClearsOthers)
+{
+    // In Extended mode, a plain click clears previous selection
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Extended);
+    attachStringListModel(gv, {"A", "B", "C", "D"});
+    window->show();
+    QTest::qWait(50);
+
+    // Select items 0 and 2 via Ctrl+click
+    QRect r0 = gv->visualRect(gv->model()->index(0, 0));
+    QRect r2 = gv->visualRect(gv->model()->index(2, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r0.center());
+    QTest::qWait(20);
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::ControlModifier, r2.center());
+    QTest::qWait(20);
+    EXPECT_EQ(gv->selectedRows().size(), 2);
+
+    // Plain click item 3 — clears all, only 3 selected
+    QRect r3 = gv->visualRect(gv->model()->index(3, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r3.center());
+    QTest::qWait(20);
+
+    QList<int> sel = gv->selectedRows();
+    EXPECT_EQ(sel.size(), 1);
+    EXPECT_EQ(sel.at(0), 3);
+}
+
+// ── Drag reorder + selection mode interaction ─────────────────────────────────
+
+TEST_F(GridViewTest, DragReorderSingleMode)
+{
+    if (tests::support::isHeadlessPlatform()) {
+        GTEST_SKIP()
+            << "Requires a real windowing platform; offscreen cannot deliver "
+               "synthetic pointer/keyboard input or show native popups.";
+    }
+    // Single selection: drag item 0 over item 2, verify reorder + selection follows
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Single);
+    gv->setCanReorderItems(true);
+
+    auto* mdl = new QStandardItemModel(gv);
+    for (auto& t : {"A", "B", "C", "D"})
+        mdl->appendRow(new QStandardItem(t));
+    gv->setModel(mdl);
+    attachFluentDelegate(gv);
+    window->show();
+    QTest::qWait(50);
+
+    QSignalSpy reorderSpy(gv, &GridView::itemReordered);
+
+    QRect r0 = gv->visualRect(gv->model()->index(0, 0));
+    QRect r2 = gv->visualRect(gv->model()->index(2, 0));
+
+    // Simulate drag: press → move beyond threshold → move to target → release
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r0.center());
+    QTest::qWait(20);
+
+    // Move beyond manhattan distance threshold
+    QPoint dragStart = r0.center() + QPoint(QApplication::startDragDistance() + 2, 0);
+    sendDragMove(gv->viewport(), dragStart);
+    QTest::qWait(20);
+
+    // Move to target item center
+    sendDragMove(gv->viewport(), r2.center());
+    QTest::qWait(20);
+
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r2.center());
+    QTest::qWait(50);
+
+    // Verify reorder happened
+    EXPECT_EQ(reorderSpy.count(), 1);
+    // After reorder: ["B", "C", "A", "D"] or similar — item moved
+    QStringList result;
+    for (int i = 0; i < mdl->rowCount(); ++i)
+        result << mdl->index(i, 0).data().toString();
+    EXPECT_NE(result.at(0), "A"); // A should have moved from index 0
+}
+
+TEST_F(GridViewTest, DragReorderBoundaryJitterKeepsStableTargetUntilRelease)
+{
+    if (tests::support::isHeadlessPlatform()) {
+        GTEST_SKIP()
+            << "Requires a real windowing platform; offscreen cannot deliver "
+               "synthetic pointer/keyboard input or show native popups.";
+    }
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setCanReorderItems(true);
+
+    auto* mdl = attachStandardModel(gv, QStringList{"A", "B", "C", "D", "E"});
+    showOffscreen(window);
+
+    QSignalSpy reorderSpy(gv, &GridView::itemReordered);
+    const QRect sourceRect = gv->visualRect(mdl->index(0, 0));
+    const QRect boundaryRect = gv->visualRect(mdl->index(2, 0));
+    const QPoint boundaryCenter = boundaryRect.center();
+
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, sourceRect.center());
+    QTest::qWait(10);
+    sendDragMove(gv->viewport(), sourceRect.center() + QPoint(QApplication::startDragDistance() + 2, 0));
+    QTest::qWait(10);
+
+    const QPoint stablePoint = boundaryCenter - QPoint(10, 0);
+    sendDragMove(gv->viewport(), stablePoint);
+    QTest::qWait(10);
+
+    const QStringList beforeRelease = modelTexts(mdl);
+    const QList<QPoint> jitterPoints{boundaryCenter + QPoint(3, 0), boundaryCenter - QPoint(2, 0),
+        boundaryCenter + QPoint(2, 0), boundaryCenter - QPoint(3, 0), boundaryCenter + QPoint(3, 0)};
+
+    for (const QPoint& point : jitterPoints) {
+        sendDragMove(gv->viewport(), point);
+        QTest::qWait(5);
+        EXPECT_EQ(modelTexts(mdl), beforeRelease);
+        EXPECT_EQ(reorderSpy.count(), 0);
+    }
+
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, jitterPoints.last());
+    QTest::qWait(50);
+    EXPECT_EQ(reorderSpy.count(), 1);
+    EXPECT_EQ(modelTexts(mdl), (QStringList{"B", "A", "C", "D", "E"}));
+}
+
+TEST_F(GridViewTest, DragReorderClearThresholdCrossingChangesTarget)
+{
+    if (tests::support::isHeadlessPlatform()) {
+        GTEST_SKIP()
+            << "Requires a real windowing platform; offscreen cannot deliver "
+               "synthetic pointer/keyboard input or show native popups.";
+    }
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setCanReorderItems(true);
+
+    auto* mdl = attachStandardModel(gv, QStringList{"A", "B", "C", "D", "E"});
+    showOffscreen(window);
+
+    QSignalSpy reorderSpy(gv, &GridView::itemReordered);
+    const QRect sourceRect = gv->visualRect(mdl->index(0, 0));
+    const QRect boundaryRect = gv->visualRect(mdl->index(2, 0));
+    const QPoint boundaryCenter = boundaryRect.center();
+
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, sourceRect.center());
+    QTest::qWait(10);
+    sendDragMove(gv->viewport(), sourceRect.center() + QPoint(QApplication::startDragDistance() + 2, 0));
+    QTest::qWait(10);
+
+    sendDragMove(gv->viewport(), boundaryCenter - QPoint(10, 0));
+    QTest::qWait(10);
+
+    const QPoint clearPoint = boundaryCenter + QPoint(20, 0);
+
+    const QStringList beforeRelease = modelTexts(mdl);
+    sendDragMove(gv->viewport(), clearPoint);
+    QTest::qWait(10);
+
+    EXPECT_EQ(modelTexts(mdl), beforeRelease);
+    EXPECT_EQ(reorderSpy.count(), 0);
+
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, clearPoint);
+    QTest::qWait(50);
+    EXPECT_EQ(reorderSpy.count(), 1);
+    EXPECT_EQ(modelTexts(mdl), (QStringList{"B", "C", "A", "D", "E"}));
+}
+
+TEST_F(GridViewTest, DragDisplacementRepeatedStableMoveKeepsRunningAnimations)
+{
+    if (tests::support::isHeadlessPlatform()) {
+        GTEST_SKIP()
+            << "Requires a real windowing platform; offscreen cannot deliver "
+               "synthetic pointer/keyboard input or show native popups.";
+    }
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setCanReorderItems(true);
+    auto* mdl = attachStandardModel(gv, QStringList{"A", "B", "C", "D"});
+    showOffscreen(window);
+
+    const QRect sourceRect = gv->visualRect(mdl->index(0, 0));
+    const QRect targetRect = gv->visualRect(mdl->index(2, 0));
+    const QPoint stablePoint = targetRect.center() - QPoint(10, 0);
+
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, sourceRect.center());
+    sendDragMove(gv->viewport(), sourceRect.center() + QPoint(QApplication::startDragDistance() + 2, 0));
+    sendDragMove(gv->viewport(), stablePoint);
+
+    const QList<QVariantAnimation*> firstAnimations = activeDragAnimations(gv);
+    ASSERT_FALSE(firstAnimations.isEmpty());
+
+    sendDragMove(gv->viewport(), stablePoint + QPoint(1, 0));
+    const QList<QVariantAnimation*> repeatedMoveAnimations = activeDragAnimations(gv);
+
+    for (auto* animation : firstAnimations)
+        EXPECT_TRUE(repeatedMoveAnimations.contains(animation));
+
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, stablePoint);
+    QTest::qWait(50);
+}
+
+TEST_F(GridViewTest, DragReorderSelectedItemsMoveAsGroupInMultipleMode)
+{
+    window->setAttribute(Qt::WA_DontShowOnScreen);
+    window->show();
+    for (int secondRow : {1, 2}) {
+        SCOPED_TRACE(secondRow);
+        GridView view(window);
+        view.resize(600, 400);
+        view.setSelectionMode(SelectionMode::Multiple);
+        view.setCanReorderItems(true);
+        const QStringList original{"A", "B", "C", "D", "E", "F"};
+        auto* model = attachStandardModel(&view, original);
+        view.show();
+        view.doItemsLayout();
+        view.selectionModel()->select(model->index(0, 0), QItemSelectionModel::Select);
+        view.selectionModel()->select(model->index(secondRow, 0), QItemSelectionModel::Select);
+
+        const QPoint start = view.visualRect(model->index(0, 0)).center();
+        const QRect target = view.visualRect(model->index(4, 0));
+        const QPoint drop(target.right() - 1, target.center().y());
+        ASSERT_EQ(view.indexAt(start).row(), 0);
+        ASSERT_EQ(view.indexAt(drop).row(), 4);
+        QSignalSpy reordered(&view, &GridView::itemReordered);
+        QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        sendDragMove(view.viewport(), start + QPoint(QApplication::startDragDistance() + 2, 0));
+        sendDragMove(view.viewport(), drop);
+        EXPECT_EQ(modelTexts(model), original);
+        EXPECT_EQ(reordered.count(), 0);
+        QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, drop);
+
+        ASSERT_EQ(reordered.count(), 1);
+        EXPECT_EQ(reordered.first().at(0).toInt(), 0);
+        EXPECT_EQ(reordered.first().at(1).toInt(), 3);
+        const QStringList expected =
+            secondRow == 1 ? QStringList{"C", "D", "E", "A", "B", "F"} : QStringList{"B", "D", "E", "A", "C", "F"};
+        EXPECT_EQ(modelTexts(model), expected);
+        EXPECT_EQ(view.selectedRows(), (QList<int>{3, 4}));
+        EXPECT_EQ(view.currentIndex().data().toString(), "A");
+    }
+}
+
+TEST_F(GridViewTest, DragReorderExtendedMode)
+{
+    if (tests::support::isHeadlessPlatform()) {
+        GTEST_SKIP()
+            << "Requires a real windowing platform; offscreen cannot deliver "
+               "synthetic pointer/keyboard input or show native popups.";
+    }
+    // Extended selection + drag: drag should work even with Ctrl-selected items
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::Extended);
+    gv->setCanReorderItems(true);
+
+    auto* mdl = new QStandardItemModel(gv);
+    for (auto& t : {"A", "B", "C", "D", "E"})
+        mdl->appendRow(new QStandardItem(t));
+    gv->setModel(mdl);
+    attachFluentDelegate(gv);
+    window->show();
+    QTest::qWait(50);
+
+    // Ctrl+select items 1 and 3
+    QRect r1 = gv->visualRect(mdl->index(1, 0));
+    QRect r3 = gv->visualRect(mdl->index(3, 0));
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r1.center());
+    QTest::qWait(20);
+    QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::ControlModifier, r3.center());
+    QTest::qWait(20);
+    EXPECT_EQ(gv->selectedRows().size(), 2);
+
+    QSignalSpy reorderSpy(gv, &GridView::itemReordered);
+
+    // Drag item 1 toward item 4
+    QRect rSrc = gv->visualRect(mdl->index(1, 0));
+    QRect rDst = gv->visualRect(mdl->index(4, 0));
+
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, rSrc.center());
+    QTest::qWait(20);
+    QPoint mid = rSrc.center() + QPoint(QApplication::startDragDistance() + 2, 0);
+    sendDragMove(gv->viewport(), mid);
+    QTest::qWait(20);
+    sendDragMove(gv->viewport(), rDst.center());
+    QTest::qWait(20);
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, rDst.center());
+    QTest::qWait(50);
+
+    EXPECT_EQ(reorderSpy.count(), 1);
+    QStringList result;
+    for (int i = 0; i < mdl->rowCount(); ++i)
+        result << mdl->index(i, 0).data().toString();
+    EXPECT_NE(result.at(1), "B");
+}
+
+TEST_F(GridViewTest, DragReorderNoneSelectionDisablesDrag)
+{
+    if (tests::support::isHeadlessPlatform()) {
+        GTEST_SKIP()
+            << "Requires a real windowing platform; offscreen cannot deliver "
+               "synthetic pointer/keyboard input or show native popups.";
+    }
+    // None selection mode: drag should still work if canReorderItems is true
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setSelectionMode(SelectionMode::None);
+    gv->setCanReorderItems(true);
+
+    auto* mdl = new QStandardItemModel(gv);
+    for (auto& t : {"A", "B", "C", "D"})
+        mdl->appendRow(new QStandardItem(t));
+    gv->setModel(mdl);
+    attachFluentDelegate(gv);
+    window->show();
+    QTest::qWait(50);
+
+    QSignalSpy reorderSpy(gv, &GridView::itemReordered);
+
+    QRect r0 = gv->visualRect(mdl->index(0, 0));
+    QRect r2 = gv->visualRect(mdl->index(2, 0));
+
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r0.center());
+    QTest::qWait(20);
+    QPoint mid = r0.center() + QPoint(QApplication::startDragDistance() + 2, 0);
+    sendDragMove(gv->viewport(), mid);
+    QTest::qWait(20);
+    sendDragMove(gv->viewport(), r2.center());
+    QTest::qWait(20);
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r2.center());
+    QTest::qWait(50);
+
+    // Drag reorder should still fire even in None selection mode
+    EXPECT_EQ(reorderSpy.count(), 1);
+}
+
+TEST_F(GridViewTest, DragReorderDisabledWhenFlagOff)
+{
+    // canReorderItems = false: no reorder should happen
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setCanReorderItems(false);
+
+    auto* mdl = new QStandardItemModel(gv);
+    for (auto& t : {"A", "B", "C", "D"})
+        mdl->appendRow(new QStandardItem(t));
+    gv->setModel(mdl);
+    attachFluentDelegate(gv);
+    window->show();
+    QTest::qWait(50);
+
+    QSignalSpy reorderSpy(gv, &GridView::itemReordered);
+    const QStringList beforeDrag = modelTexts(mdl);
+
+    QRect r0 = gv->visualRect(mdl->index(0, 0));
+    QRect r2 = gv->visualRect(mdl->index(2, 0));
+
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r0.center());
+    QTest::qWait(20);
+    QPoint mid = r0.center() + QPoint(QApplication::startDragDistance() + 2, 0);
+    sendDragMove(gv->viewport(), mid);
+    QTest::qWait(20);
+    sendDragMove(gv->viewport(), r2.center());
+    QTest::qWait(20);
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r2.center());
+    QTest::qWait(50);
+
+    EXPECT_EQ(reorderSpy.count(), 0);
+    EXPECT_EQ(modelTexts(mdl), beforeDrag);
+}
+
+TEST_F(GridViewTest, ReorderStandardItemModelTakeRowFallback)
+{
+    if (tests::support::isHeadlessPlatform()) {
+        GTEST_SKIP()
+            << "Requires a real windowing platform; offscreen cannot deliver "
+               "synthetic pointer/keyboard input or show native popups.";
+    }
+    // QStandardItemModel doesn't implement moveRow natively;
+    // verify the takeRow/insertRow fallback works
+    window->setAttribute(Qt::WA_DontShowOnScreen, true);
+    GridView* gv = new GridView(window);
+    gv->setGeometry(0, 0, 600, 400);
+    gv->setCanReorderItems(true);
+
+    auto* mdl = new QStandardItemModel(gv);
+    for (auto& t : {"X", "Y", "Z"})
+        mdl->appendRow(new QStandardItem(t));
+    gv->setModel(mdl);
+    attachFluentDelegate(gv);
+    window->show();
+    QTest::qWait(50);
+
+    QSignalSpy reorderSpy(gv, &GridView::itemReordered);
+
+    // Drag item 2 ("Z") to position before item 0 ("X")
+    QRect r2 = gv->visualRect(mdl->index(2, 0));
+    QRect r0 = gv->visualRect(mdl->index(0, 0));
+
+    QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, r2.center());
+    QTest::qWait(20);
+    QPoint mid = r2.center() + QPoint(QApplication::startDragDistance() + 2, 0);
+    sendDragMove(gv->viewport(), mid);
+    QTest::qWait(20);
+    // Move to left edge of item 0 to trigger "insert before"
+    QPoint leftOf0(r0.left() + 5, r0.center().y());
+    sendDragMove(gv->viewport(), leftOf0);
+    QTest::qWait(20);
+    QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, leftOf0);
+    QTest::qWait(50);
+
+    EXPECT_EQ(reorderSpy.count(), 1);
+    // Z should now be at the front
+    EXPECT_EQ(mdl->index(0, 0).data().toString(), "Z");
+}
+
+TEST_F(GridViewTest, DisabledStateUpdatesTextPaletteAndHeaderStyle)
+{
+    GridView view;
+    QStringListModel model({QStringLiteral("Alpha"), QStringLiteral("Beta")});
+    view.setModel(&model);
+    view.setHeaderText(QStringLiteral("Grid Header"));
+    view.resize(260, 180);
+
+    EXPECT_EQ(view.palette().color(QPalette::Disabled, QPalette::Text), view.themeColors().textDisabled);
+    auto* hdr = view.findChild<QLabel*>();
+    ASSERT_NE(hdr, nullptr);
+    QFont customFont = view.font();
+    customFont.setPixelSize(29);
+    view.setFont(customFont);
+    const QString enabledHeaderStyle = hdr->styleSheet();
+    view.setEnabled(false);
+    EXPECT_NE(hdr->styleSheet(), enabledHeaderStyle);
+    EXPECT_EQ(view.font(), customFont);
+    view.setEnabled(true);
+    EXPECT_EQ(view.font(), customFont);
+    EXPECT_EQ(hdr->styleSheet(), enabledHeaderStyle);
+}
+
+TEST_F(GridViewTest, DefaultDelegateSelectionRemainsVisibleWithoutFocusInBothThemes)
+{
+    for (auto theme : {fluent::FluentElement::Light, fluent::FluentElement::Dark}) {
+        fluent::FluentElement::setTheme(theme);
+        GridView view;
+        view.resize(520, 270);
+        QStandardItemModel model;
+        model.appendRow(new QStandardItem(QStringLiteral("First")));
+        model.appendRow(new QStandardItem(QStringLiteral("Second")));
+        view.setModel(&model);
+        view.ensurePolished();
+        view.clearFocus();
+        const auto idle = view.grab().toImage();
+        view.selectionModel()->select(model.index(0, 0), QItemSelectionModel::Select);
+        EXPECT_NE(view.grab().toImage(), idle);
+        EXPECT_EQ(view.palette().color(QPalette::Inactive, QPalette::Highlight), view.themeColors().subtleSecondary);
+        view.clearSelection();
+        EXPECT_EQ(view.grab().toImage(), idle);
+    }
+    fluent::FluentElement::setTheme(fluent::FluentElement::Light);
+}

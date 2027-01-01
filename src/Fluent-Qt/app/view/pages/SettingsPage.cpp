@@ -1,0 +1,581 @@
+#include "SettingsPage.h"
+
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QPalette>
+#include <QPainter>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QSignalBlocker>
+#include <QSizePolicy>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include "components/basicinput/Button.h"
+#include "components/basicinput/ComboBox.h"
+#include "components/basicinput/ToggleSwitch.h"
+#include "components/foundation/FontIcon.h"
+#include "components/layout/Card.h"
+#include "components/scrolling/ScrollView.h"
+#include "components/textfields/Label.h"
+#include "design/Typography.h"
+#include "platform/GalleryPlatform.h"
+#include "support/logging/Log.h"
+#include "view/support/GalleryCloseBehaviorUi.h"
+#include "view/support/GalleryDepth.h"
+#include "view/widgets/AccentColorControl.h"
+#include "view/widgets/GallerySpatialSupportBadge.h"
+#include "viewmodel/GallerySettings.h"
+
+namespace fluent::gallery {
+
+namespace {
+
+constexpr int kNarrowPageWidth = 640;
+constexpr int kStackedRowWidth = 520;
+
+class SecondaryLabel final : public fluent::textfields::Label {
+public:
+    SecondaryLabel(const QString& text, QWidget* parent) : Label(text, parent)
+    {
+        setTextColorRole(TextColorRole::Secondary);
+    }
+};
+
+class SettingsScrollView final : public fluent::scrolling::ScrollView {
+public:
+    explicit SettingsScrollView(QWidget* parent = nullptr) : fluent::scrolling::ScrollView(parent)
+    {
+        applyTransparentSurface();
+    }
+
+protected:
+    void onThemeUpdated() override
+    {
+        fluent::scrolling::ScrollView::onThemeUpdated();
+        applyTransparentSurface();
+    }
+
+private:
+    void applyTransparentSurface()
+    {
+        setAutoFillBackground(false);
+        QWidget* area = viewport();
+        if (!area)
+            return;
+
+        area->setAutoFillBackground(false);
+        area->setAttribute(Qt::WA_TranslucentBackground, false);
+        area->setAttribute(Qt::WA_OpaquePaintEvent, false);
+        QPalette transparentPalette = area->palette();
+        transparentPalette.setColor(QPalette::Window, Qt::transparent);
+        transparentPalette.setColor(QPalette::Base, Qt::transparent);
+        area->setPalette(transparentPalette);
+        area->update();
+    }
+};
+
+class SettingsRow final : public fluent::layout::Card {
+public:
+    SettingsRow(const QString& icon,
+        const QString& title,
+        const QString& subtitle,
+        QWidget* trailing,
+        QWidget* parent,
+        fluent::textfields::Label* status = nullptr)
+        : Card(parent), m_trailing(trailing)
+    {
+        setObjectName(QStringLiteral("gallerySettingsRow"));
+        setMinimumHeight(74);
+
+        m_layout = new QGridLayout(this);
+        m_layout->setContentsMargins(20, 8, 20, 8);
+        m_layout->setHorizontalSpacing(16);
+        m_layout->setVerticalSpacing(6);
+        m_layout->setColumnStretch(1, 1);
+
+        auto* iconView = new fluent::FontIcon(icon, this);
+        iconView->setObjectName(QStringLiteral("gallerySettingsRowIcon"));
+        iconView->setIconSize(Typography::IconSize::Standard);
+        iconView->setFixedSize(30, 30);
+
+        auto* textColumn = new QWidget(this);
+        auto* textLayout = new QVBoxLayout(textColumn);
+        textLayout->setContentsMargins(0, 0, 0, 0);
+        textLayout->setSpacing(1);
+
+        auto* titleLabel = new fluent::textfields::Label(title, textColumn);
+        titleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+        titleLabel->setFluentTypography(Typography::FontRole::BodyStrong);
+        auto* subtitleLabel = status ? status : new SecondaryLabel(subtitle, textColumn);
+        if (!status)
+            subtitleLabel->setObjectName(QStringLiteral("gallerySettingsSubtitle"));
+        subtitleLabel->setFluentTypography(Typography::FontRole::Caption);
+        subtitleLabel->setWordWrap(true);
+
+        textLayout->addStretch(1);
+        textLayout->addWidget(titleLabel);
+        textLayout->addWidget(subtitleLabel);
+        textLayout->addStretch(1);
+
+        m_layout->addWidget(iconView, 0, 0, Qt::AlignVCenter);
+        m_layout->addWidget(textColumn, 0, 1);
+        updateResponsiveLayout();
+    }
+
+    void setStacked(bool stacked)
+    {
+        if (m_stacked == stacked && m_trailing->parentWidget() == this)
+            return;
+
+        m_stacked = stacked;
+        m_trailing->setParent(this);
+        m_layout->removeWidget(m_trailing);
+        // Wrapped controls must receive the same width used by the grid's
+        // height-for-width calculation. Horizontal alignment would shrink them
+        // to sizeHint() after that calculation and clip the extra text lines.
+        // zh_CN: 换行区域实际宽度须与布局测高时一致，避免右对齐缩窄后新增行被裁切。
+        const Qt::Alignment alignment =
+            m_trailing->hasHeightForWidth() ? Qt::Alignment{} : Qt::AlignRight | Qt::AlignVCenter;
+        if (m_stacked) {
+            m_layout->addWidget(m_trailing, 1, 1, alignment);
+            // Keep the narrow two-row layout at the documented touch/reading
+            // height regardless of platform font metrics.
+            setMinimumHeight(120);
+        } else {
+            m_layout->addWidget(m_trailing, 0, 2, alignment);
+            setMinimumHeight(74);
+        }
+        m_trailing->show();
+        updateGeometry();
+    }
+
+protected:
+    bool event(QEvent* event) override
+    {
+        if (event->type() == depth::changeEvent())
+            update();
+        return Card::event(event);
+    }
+
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (!depth::enabled(this)) {
+            Card::paintEvent(event);
+            return;
+        }
+        QPainter painter(this);
+        depth::paintSurface(painter, QRectF(rect()).adjusted(6, 6, -6, -6), themeColors());
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        Card::resizeEvent(event);
+        updateResponsiveLayout();
+    }
+
+private:
+    void updateResponsiveLayout() { setStacked(width() > 0 && width() < kStackedRowWidth); }
+
+    QGridLayout* m_layout = nullptr;
+    QWidget* m_trailing = nullptr;
+    bool m_stacked = false;
+};
+
+} // namespace
+
+SettingsPage::SettingsPage(const GalleryNavigationItem& item, QWidget* parent) : QWidget(parent), m_routeId(item.id)
+{
+    setObjectName(QStringLiteral("gallerySettingsPage"));
+    setProperty("galleryRouteId", m_routeId);
+    setAutoFillBackground(false);
+
+    auto* outerLayout = new QVBoxLayout(this);
+    outerLayout->setContentsMargins(0, 0, 0, 0);
+    outerLayout->setSpacing(0);
+
+    auto* scrollArea = new SettingsScrollView(this);
+    scrollArea->setObjectName(QStringLiteral("gallerySettingsScrollArea"));
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollMode(fluent::scrolling::ScrollView::ScrollMode::Disabled);
+    scrollArea->setHorizontalScrollBarVisibility(fluent::scrolling::ScrollView::ScrollBarVisibility::Hidden);
+
+    m_viewport = new QWidget(scrollArea);
+    m_viewport->setObjectName(QStringLiteral("gallerySettingsViewport"));
+    m_viewport->setAutoFillBackground(false);
+    m_viewport->setAttribute(Qt::WA_TranslucentBackground, false);
+    m_viewport->setAttribute(Qt::WA_OpaquePaintEvent, false);
+    m_contentLayout = new QVBoxLayout(m_viewport);
+    m_contentLayout->setContentsMargins(48, 34, 48, 48);
+    m_contentLayout->setSpacing(10);
+
+    m_titleLabel = new fluent::textfields::Label(item.title, m_viewport);
+    m_titleLabel->setObjectName(QStringLiteral("gallerySettingsTitle"));
+    m_titleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    m_titleLabel->setFluentTypography(Typography::FontRole::Title);
+    m_contentLayout->addWidget(m_titleLabel);
+    m_contentLayout->addSpacing(16);
+
+    auto* settings = &GallerySettings::instance();
+    const auto& runtime = platform::capabilities();
+    m_themeChoice = createChoiceBox(QStringLiteral("gallerySettingsThemeChoice"),
+        {QStringLiteral("Use system setting"), QStringLiteral("Light"), QStringLiteral("Dark"),
+            QStringLiteral("High contrast")},
+        static_cast<int>(settings->themeMode()));
+    if (runtime.hostControlsTheme) {
+        m_themeChoice->setEnabled(false);
+        m_themeChoice->setToolTip(QStringLiteral("The embedded Gallery follows the website theme"));
+    }
+    m_motionChoice = createChoiceBox(QStringLiteral("gallerySettingsMotionChoice"),
+        {QStringLiteral("Full"), QStringLiteral("Reduced"), QStringLiteral("Disabled")},
+        static_cast<int>(settings->motionMode()));
+    auto* homeParticles = new fluent::basicinput::ToggleSwitch(this);
+    homeParticles->setObjectName(QStringLiteral("gallerySettingsHomeParticlesToggle"));
+    homeParticles->setAccessibleName(QStringLiteral("Home particle effects"));
+    homeParticles->setAccessibleDescription(QStringLiteral("Show animated particles in the home banner"));
+    homeParticles->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    homeParticles->setIsOn(settings->homeParticlesEnabled());
+    connect(homeParticles, &fluent::basicinput::ToggleSwitch::toggled, settings,
+        &GallerySettings::setHomeParticlesEnabled);
+    connect(settings, &GallerySettings::homeParticlesEnabledChanged, homeParticles,
+        &fluent::basicinput::ToggleSwitch::setIsOn);
+    auto* spatialMode = new fluent::basicinput::ToggleSwitch(this);
+    spatialMode->setObjectName(QStringLiteral("gallerySettingsSpatialModeToggle"));
+    spatialMode->setAccessibleName(QStringLiteral("3D Gallery"));
+    spatialMode->setAccessibleDescription(
+        QStringLiteral("Switch the Gallery and all Spatial examples between 2D and 3D."));
+    spatialMode->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(spatialMode, &fluent::basicinput::ToggleSwitch::toggled, settings, &GallerySettings::setSpatialModeEnabled);
+    const auto updateSpatialAvailability = [spatialMode, settings]() {
+        const bool policyAllows = fluent::MotionPolicy::instance().mode() == fluent::MotionPolicy::Mode::Full
+            && fluent::FluentElement::currentTheme() != fluent::FluentElement::HighContrast;
+        const bool canTry = settings->spatialAvailable() || settings->spatialAvailabilityPending();
+        const bool available = canTry && policyAllows;
+        // Display the effective state without overwriting a preference from another machine.
+        // zh_CN: 显示生效状态，保留用户在其他设备上保存的偏好。
+        const QSignalBlocker blocker(spatialMode);
+        spatialMode->setIsOn(available && settings->spatialModeEnabled());
+        spatialMode->setEnabled(available);
+        spatialMode->setToolTip(!canTry ? settings->spatialUnavailableReason()
+                : !policyAllows
+                ? QStringLiteral("Use Full motion and a Light or Dark theme to enable 3D")
+                : QString());
+        spatialMode->setAccessibleDescription(available
+                ? QStringLiteral("Switch the Gallery and all Spatial examples between 2D and 3D.")
+                : spatialMode->toolTip());
+    };
+    connect(settings, &GallerySettings::spatialModeEnabledChanged, spatialMode, updateSpatialAvailability);
+    connect(settings, &GallerySettings::spatialAvailabilityChanged, spatialMode, updateSpatialAvailability);
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, spatialMode,
+        updateSpatialAvailability);
+    connect(settings, &GallerySettings::themeModeChanged, spatialMode, updateSpatialAvailability);
+    updateSpatialAvailability();
+    auto* spatialControl = new QWidget(this);
+    spatialControl->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    auto* spatialControlLayout = new QHBoxLayout(spatialControl);
+    spatialControlLayout->setContentsMargins(0, 0, 0, 0);
+    spatialControlLayout->setSpacing(8);
+    auto* spatialBadge = new GallerySpatialSupportBadge(spatialControl);
+    spatialBadge->setObjectName(QStringLiteral("gallerySettingsSpatialSupportBadge"));
+    spatialControlLayout->addWidget(spatialBadge, 0, Qt::AlignVCenter);
+    spatialControlLayout->addWidget(spatialMode, 0, Qt::AlignVCenter);
+    // Expose only Left (responsive Auto) and Top to match WinUI Gallery; finer Left* enum values remain for config compatibility.
+    // zh_CN: 设置页仅提供 Left（对应响应式 Auto）与 Top 两项以对齐 WinUI Gallery；其余 Left* 枚举保留用于配置兼容。
+    m_navigationChoice = createChoiceBox(QStringLiteral("gallerySettingsNavigationChoice"),
+        {QStringLiteral("Left"), QStringLiteral("Top")},
+        settings->navigationStyle() == GallerySettings::NavigationStyle::Top ? 1 : 0);
+    m_effectChoice = createChoiceBox(QStringLiteral("gallerySettingsEffectChoice"),
+        {QStringLiteral("Normal"), QStringLiteral("Mica"), QStringLiteral("Acrylic")},
+        static_cast<int>(settings->windowEffect()));
+    if (runtime.exposesCloseBehavior) {
+        m_closeBehaviorChoice = createChoiceBox(QStringLiteral("gallerySettingsCloseBehaviorChoice"),
+            closebehaviorui::choices(), static_cast<int>(settings->closeBehavior()));
+    }
+    if (runtime.checksForUpdates)
+        m_updateChecker = new UpdateChecker(this);
+
+    connect(m_themeChoice, qOverload<int>(&QComboBox::currentIndexChanged), this, [settings](int index) {
+        QTimer::singleShot(0, settings, [settings, index]() {
+            settings->setThemeMode(static_cast<GallerySettings::ThemeMode>(index));
+        });
+    });
+    connect(m_motionChoice, qOverload<int>(&QComboBox::currentIndexChanged), settings, [settings](int index) {
+        settings->setMotionMode(static_cast<GallerySettings::MotionMode>(index));
+    });
+    connect(m_navigationChoice, qOverload<int>(&QComboBox::currentIndexChanged), this, [settings](int index) {
+        settings->setNavigationStyle(
+            index == 1 ? GallerySettings::NavigationStyle::Top : GallerySettings::NavigationStyle::Auto);
+    });
+    connect(settings, &GallerySettings::themeModeChanged, this, [this](GallerySettings::ThemeMode mode) {
+        const QSignalBlocker blocker(m_themeChoice);
+        m_themeChoice->setCurrentIndex(static_cast<int>(mode));
+    });
+    connect(settings, &GallerySettings::motionModeChanged, this, [this](GallerySettings::MotionMode mode) {
+        const QSignalBlocker blocker(m_motionChoice);
+        m_motionChoice->setCurrentIndex(static_cast<int>(mode));
+    });
+    connect(settings, &GallerySettings::navigationStyleChanged, this, [this](GallerySettings::NavigationStyle style) {
+        const QSignalBlocker blocker(m_navigationChoice);
+        m_navigationChoice->setCurrentIndex(style == GallerySettings::NavigationStyle::Top ? 1 : 0);
+    });
+    connect(m_effectChoice, qOverload<int>(&QComboBox::currentIndexChanged), this, [settings](int index) {
+        settings->setWindowEffect(static_cast<fluent::windowing::BackdropEffect>(index));
+    });
+    connect(settings, &GallerySettings::windowEffectChanged, this, [this](fluent::windowing::BackdropEffect effect) {
+        const QSignalBlocker blocker(m_effectChoice);
+        m_effectChoice->setCurrentIndex(static_cast<int>(effect));
+    });
+    if (m_closeBehaviorChoice) {
+        connect(m_closeBehaviorChoice, qOverload<int>(&QComboBox::currentIndexChanged), this, [settings](int index) {
+            settings->setCloseBehavior(static_cast<GallerySettings::CloseBehavior>(index));
+            settings->setCloseBehaviorConfirmed(true);
+        });
+        connect(settings, &GallerySettings::closeBehaviorChanged, this,
+            [this](GallerySettings::CloseBehavior behavior) {
+                const QSignalBlocker blocker(m_closeBehaviorChoice);
+                m_closeBehaviorChoice->setCurrentIndex(static_cast<int>(behavior));
+            });
+    }
+    m_accentControl = new AccentColorControl(this);
+
+    m_contentLayout->addWidget(createSectionTitle(QStringLiteral("Appearance & behavior")));
+    m_contentLayout->addWidget(createSettingsRow(Typography::Icons::Brightness, QStringLiteral("App theme"),
+        runtime.hostControlsTheme
+            ? QStringLiteral("Follows the website theme while embedded")
+            : QStringLiteral("Select which app theme to display"),
+        m_themeChoice));
+    m_contentLayout->addWidget(createSettingsRow(Typography::Icons::Brush, QStringLiteral("Accent color"),
+        QStringLiteral("Choose the accent used by the Fluent interface"), m_accentControl));
+    m_contentLayout->addWidget(createSettingsRow(Typography::Icons::Play, QStringLiteral("Motion"),
+        QStringLiteral("Choose full, reduced, or disabled interface motion"), m_motionChoice));
+    m_contentLayout->addWidget(createSettingsRow(Typography::Icons::Grid, QStringLiteral("3D Gallery"),
+        QStringLiteral("Add depth to navigation, pages and all Spatial examples."), spatialControl));
+    m_contentLayout->addWidget(createSettingsRow(Typography::Icons::FavoriteStar,
+        QStringLiteral("Home particle effects"), QStringLiteral("Show animated particles in the home banner"),
+        homeParticles));
+    m_contentLayout->addWidget(createSettingsRow(Typography::Icons::List, QStringLiteral("Navigation style"),
+        QStringLiteral("Choose how the navigation pane is presented"), m_navigationChoice));
+    m_contentLayout->addWidget(createSettingsRow(Typography::Icons::Grid, QStringLiteral("Window background effect"),
+        QStringLiteral(
+            "Uses the system compositor when available, otherwise a "
+            "software Fluent material"),
+        m_effectChoice));
+    if (m_closeBehaviorChoice) {
+        m_contentLayout->addSpacing(10);
+        m_contentLayout->addWidget(createSectionTitle(QStringLiteral("App behavior")));
+        m_contentLayout->addWidget(createSettingsRow(Typography::Icons::Power, QStringLiteral("Close button behavior"),
+            QStringLiteral("Choose what happens when the main window is closed"), m_closeBehaviorChoice));
+    }
+    m_contentLayout->addSpacing(10);
+    m_contentLayout->addWidget(createSectionTitle(runtime.distributionSectionTitle));
+    auto* updateControl = createUpdateCheckControl();
+    m_contentLayout->addWidget(
+        new SettingsRow(runtime.checksForUpdates ? Typography::Icons::Sync : Typography::Icons::Link,
+            runtime.distributionTitle, {}, updateControl, this, m_updateStatusLabel));
+    m_contentLayout->addSpacing(10);
+    m_contentLayout->addStretch(1);
+
+    scrollArea->setWidget(m_viewport);
+    outerLayout->addWidget(scrollArea);
+
+    applyPalette();
+    updateResponsiveLayout();
+    LOG_DEBUG(QStringLiteral("SettingsPage created routeId=%1 title=%2").arg(m_routeId, item.title));
+}
+
+void SettingsPage::onThemeUpdated()
+{
+    applyPalette();
+    if (m_updateStatusLabel)
+        m_updateStatusLabel->onThemeUpdated();
+    if (m_updateButton)
+        m_updateButton->onThemeUpdated();
+}
+
+void SettingsPage::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    updateResponsiveLayout();
+}
+
+void SettingsPage::applyPalette()
+{
+    const auto colors = themeColors();
+    QPalette currentPalette = palette();
+    currentPalette.setColor(QPalette::Window, Qt::transparent);
+    currentPalette.setColor(QPalette::WindowText, colors.textPrimary);
+    setPalette(currentPalette);
+    setStyleSheet(QStringLiteral(
+        "#gallerySettingsPage, #gallerySettingsViewport "
+        "{ background: transparent; }"));
+    if (m_viewport) {
+        m_viewport->setPalette(currentPalette);
+        m_viewport->setAutoFillBackground(false);
+        m_viewport->update();
+    }
+    update();
+}
+
+void SettingsPage::updateResponsiveLayout()
+{
+    if (!m_contentLayout)
+        return;
+    const bool narrow = width() > 0 && width() < kNarrowPageWidth;
+    const int horizontalMargin = narrow ? 24 : 48;
+    m_contentLayout->setContentsMargins(horizontalMargin, narrow ? 24 : 34, horizontalMargin, 48);
+    for (auto* frame : findChildren<QFrame*>(QStringLiteral("gallerySettingsRow"))) {
+        if (auto* row = dynamic_cast<SettingsRow*>(frame))
+            row->setStacked(narrow || (row->width() > 0 && row->width() < kStackedRowWidth));
+    }
+}
+
+QWidget* SettingsPage::createSectionTitle(const QString& title)
+{
+    auto* label = new fluent::textfields::Label(title, this);
+    label->setObjectName(QStringLiteral("gallerySettingsSectionTitle"));
+    label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    label->setFluentTypography(Typography::FontRole::BodyStrong);
+    label->setMinimumHeight(24);
+    return label;
+}
+
+fluent::basicinput::ComboBox*
+SettingsPage::createChoiceBox(const QString& objectName, const QStringList& choices, int currentIndex)
+{
+    auto* choice = new fluent::basicinput::ComboBox(this);
+    choice->setObjectName(objectName);
+    choice->addItems(choices);
+    choice->setCurrentIndex(currentIndex);
+    choice->setMinimumWidth(140);
+    // ComboBox::sizeHint() accounts for the widest option using the active
+    // platform font. Do not clamp that result: the same label can be wider on
+    // Windows or Linux than on macOS, and the responsive row already stacks
+    // trailing controls when horizontal space is genuinely constrained.
+    // zh_CN: ComboBox::sizeHint() 会按当前平台字体计算最长选项宽度；不要再用固定上限截断。
+    choice->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    return choice;
+}
+
+QWidget* SettingsPage::createUpdateCheckControl()
+{
+    auto* panel = new QWidget(this);
+    panel->setObjectName(QStringLiteral("gallerySettingsUpdateCheckControl"));
+    auto* layout = new QHBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
+
+    const auto& runtime = platform::capabilities();
+    // Version/status is the row's subtitle; only the action occupies the trailing column.
+    // zh_CN: 版本及更新状态作为行副标题，仅操作按钮占据尾部列。
+    m_updateStatusLabel = new SecondaryLabel(
+        QStringLiteral("Version %1 · %2")
+            .arg(m_updateChecker ? m_updateChecker->currentVersion() : QCoreApplication::applicationVersion(),
+                m_updateChecker ? m_updateChecker->platformLabel() : runtime.runtimeLabel),
+        this);
+    m_updateStatusLabel->setObjectName(QStringLiteral("gallerySettingsUpdateStatus"));
+    m_updateStatusLabel->setToolTip(runtime.distributionDescription);
+    if (!runtime.checksForUpdates) {
+        m_updateActionUrl = runtime.distributionActionUrl;
+
+        m_updateButton = new fluent::basicinput::Button(runtime.distributionActionText, panel);
+        m_updateButton->setObjectName(QStringLiteral("gallerySettingsViewSourceButton"));
+        m_updateButton->setFluentLayout(fluent::basicinput::Button::IconBefore);
+        m_updateButton->setIconGlyph(Typography::Icons::Link, Typography::IconSize::Standard);
+        connect(m_updateButton, &QPushButton::clicked, this, &SettingsPage::openUpdateTarget);
+
+        layout->addWidget(m_updateButton, 0, Qt::AlignRight);
+        return panel;
+    }
+
+    m_updateButton = new fluent::basicinput::Button(QStringLiteral("Check updates"), panel);
+    m_updateButton->setObjectName(QStringLiteral("gallerySettingsCheckUpdatesButton"));
+    m_updateButton->setFluentLayout(fluent::basicinput::Button::IconBefore);
+    m_updateButton->setIconGlyph(Typography::Icons::Refresh, Typography::IconSize::Standard);
+    m_updateButton->setMinimumWidth(148);
+
+    connect(m_updateButton, &QPushButton::clicked, this, &SettingsPage::openUpdateTarget);
+    connect(m_updateChecker, &UpdateChecker::checkStarted, this, [this]() {
+        m_updateActionUrl = QUrl();
+        m_updateStatusLabel->setText(QStringLiteral("Checking latest release..."));
+        m_updateButton->setText(QStringLiteral("Checking"));
+        m_updateButton->setEnabled(false);
+    });
+    connect(m_updateChecker, &UpdateChecker::checkFinished, this, &SettingsPage::handleUpdateCheckFinished);
+
+    layout->addWidget(m_updateButton, 0, Qt::AlignRight);
+    return panel;
+}
+
+void SettingsPage::startUpdateCheck()
+{
+    if (!m_updateChecker || m_updateChecker->isChecking())
+        return;
+
+    m_updateActionUrl = QUrl();
+    m_updateChecker->checkForUpdates();
+}
+
+void SettingsPage::handleUpdateCheckFinished(const UpdateChecker::Result& result)
+{
+    if (!m_updateStatusLabel || !m_updateButton)
+        return;
+
+    m_updateButton->setEnabled(true);
+    m_updateButton->setToolTip(QString());
+
+    switch (result.status) {
+    case UpdateChecker::Result::Status::UpdateAvailable:
+        m_updateActionUrl = result.assetUrl.isValid() ? result.assetUrl : result.releaseUrl;
+        m_updateStatusLabel->setText(result.assetUrl.isValid()
+                ? QStringLiteral("Version %1 available · %2")
+                      .arg(result.latestVersion, m_updateChecker->platformLabel())
+                : QStringLiteral("Version %1 available").arg(result.latestVersion));
+        m_updateButton->setFluentStyle(fluent::basicinput::Button::Accent);
+        m_updateButton->setText(
+            result.assetUrl.isValid() ? QStringLiteral("Download") : QStringLiteral("Open release"));
+        m_updateButton->setIconGlyph(result.assetUrl.isValid() ? Typography::Icons::Download : Typography::Icons::Link,
+            Typography::IconSize::Standard);
+        if (m_updateActionUrl.isValid())
+            m_updateButton->setToolTip(m_updateActionUrl.toString());
+        break;
+    case UpdateChecker::Result::Status::UpToDate:
+        m_updateActionUrl = QUrl();
+        m_updateStatusLabel->setText(QStringLiteral("Latest version %1").arg(result.currentVersion));
+        m_updateButton->setFluentStyle(fluent::basicinput::Button::Standard);
+        m_updateButton->setText(QStringLiteral("Check again"));
+        m_updateButton->setIconGlyph(Typography::Icons::Refresh, Typography::IconSize::Standard);
+        break;
+    case UpdateChecker::Result::Status::Error:
+        m_updateActionUrl = QUrl();
+        m_updateStatusLabel->setText(QStringLiteral("Update check failed"));
+        m_updateButton->setToolTip(result.message);
+        m_updateButton->setFluentStyle(fluent::basicinput::Button::Standard);
+        m_updateButton->setText(QStringLiteral("Try again"));
+        m_updateButton->setIconGlyph(Typography::Icons::Refresh, Typography::IconSize::Standard);
+        break;
+    }
+}
+
+void SettingsPage::openUpdateTarget()
+{
+    if (!m_updateActionUrl.isValid()) {
+        startUpdateCheck();
+        return;
+    }
+
+    if (!QDesktopServices::openUrl(m_updateActionUrl) && m_updateStatusLabel) {
+        m_updateStatusLabel->setText(QStringLiteral("Could not open the update link."));
+    }
+}
+
+QWidget*
+SettingsPage::createSettingsRow(const QString& icon, const QString& title, const QString& subtitle, QWidget* trailing)
+{
+    return new SettingsRow(icon, title, subtitle, trailing, this);
+}
+
+} // namespace fluent::gallery
