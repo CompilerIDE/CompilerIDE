@@ -40,7 +40,6 @@
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QFileIconProvider>
-#include <QWebEnginePermission>
 #include <QtWebChannel/QWebChannel>
 #include <QtWebEngineCore/QWebEngineSettings>
 #include <QtWebEngineCore/QWebEngineUrlRequestInterceptor>
@@ -81,8 +80,15 @@
 #include <QPointer>
 #include <QStackedWidget>
 #include <QWindow>
+#include <QEvent>
 #include <windows.h>
 #include <dwmapi.h>
+
+#include <FluentQt/Foundation.h>
+#include <FluentQt/FluentQt.h>
+#include <FluentQt/MenusToolbars.h>
+#include <FluentQt/StatusInfo.h>
+#include <QWidgetAction>
 #include <tlhelp32.h>
 #include <QThread>
 #include <QElapsedTimer>
@@ -91,6 +97,9 @@
 #include <QProcess>
 #include <QStandardItemModel>
 #include <QStandardItem>
+#include <QItemSelectionModel>
+#include <QSortFilterProxyModel>
+#include <QStyledItemDelegate>
 #include <QFileDialog>
 #include <QMutex>
 #include <QDesktopServices>
@@ -113,6 +122,7 @@
 #include <QTime>
 #include <QTextCursor>
 #include <QTextBlock>
+#include <QTextBlockFormat>
 #include <QScrollBar>
 #include <QDir>
 #include <QStandardPaths>
@@ -136,6 +146,8 @@
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QTextLayout>
+#include <QTextOption>
+#include <QSizePolicy>
 #include <QStyleFactory>
 #include <QStyleOption>
 #include <QPalette>
@@ -145,6 +157,7 @@
 #include <QFileSystemModel>
 #include <QToolButton>
 #include <QInputDialog>
+#include <QIntValidator>
 #include <QCollator>
 #include <QMimeData>
 #include <QShortcut>
@@ -191,6 +204,8 @@
 #include <QChart>
 #include <QChartView>
 #include <QFontComboBox>
+#include <QColorDialog>
+#include <QTranslator>
 #include <QLCDNumber>
 #include <utility>
 #include <limits>
@@ -199,19 +214,721 @@
 #include "MarkdownEditor.h"
 #include <QTemporaryDir>
 #include <memory>
+#include <algorithm>
 
 #pragma comment(lib, "windowsapp.lib")
+#pragma comment(lib, "dwmapi.lib")
 
-const QString IDE_VERSION = "4.0.0 Preview";
+const QString IDE_VERSION = "4.0.0";
 
-const QString BUILD_DATE = "2026-11-21";
-const QString BUILD_TIME = "16:37:31";
+const QString BUILD_DATE = "2026-12-31";
+const QString BUILD_TIME = "19:06:29";
 
 enum class ThemeMode
 {
     Light = 0,
     EyeCare = 1,
     Dark = 2
+};
+
+namespace
+{
+class ColorDialogChineseTranslator final : public QTranslator
+{
+public:
+    bool isEmpty() const override
+    {
+        return false;
+    }
+
+    QString translate(const char *context, const char *sourceText, const char * = nullptr, int = -1) const override
+    {
+        if (!context || !sourceText || qstrcmp(context, "QColorDialog") != 0)
+        {
+            return QString();
+        }
+
+        static const QMap<QString, QString> translations = {
+            {QStringLiteral("Select Color"), QStringLiteral("选择颜色")},
+            {QStringLiteral("&Basic colors"), QStringLiteral("基本颜色(&B)")},
+            {QStringLiteral("&Custom colors"), QStringLiteral("自定义颜色(&C)")},
+            {QStringLiteral("&Pick Screen Color"), QStringLiteral("屏幕取色(&P)")},
+            {QStringLiteral("&Add to Custom Colors"), QStringLiteral("添加到自定义颜色(&A)")},
+            {QStringLiteral("Hu&e:"), QStringLiteral("色相(&E)：")},
+            {QStringLiteral("&Sat:"), QStringLiteral("饱和度(&S)：")},
+            {QStringLiteral("&Val:"), QStringLiteral("明度(&V)：")},
+            {QStringLiteral("&Red:"), QStringLiteral("红色(&R)：")},
+            {QStringLiteral("&Green:"), QStringLiteral("绿色(&G)：")},
+            {QStringLiteral("Bl&ue:"), QStringLiteral("蓝色(&U)：")},
+            {QStringLiteral("A&lpha channel:"), QStringLiteral("透明度(&L)：")},
+            {QStringLiteral("&HTML:"), QStringLiteral("十六进制(&H)：")},
+            {QStringLiteral("Cursor at %1, %2\nPress ESC to cancel"), QStringLiteral("光标位置：%1，%2\n按 Esc 键取消")}
+        };
+        return translations.value(QString::fromUtf8(sourceText));
+    }
+};
+
+QColor selectHighlightColor(const QColor &initial, QWidget *parent, const QString &title)
+{
+    QColorDialog dialog(initial, parent);
+    dialog.setOption(QColorDialog::DontUseNativeDialog);
+    dialog.setWindowTitle(title);
+
+    if (QDialogButtonBox *buttons = dialog.findChild<QDialogButtonBox *>())
+    {
+        if (QPushButton *ok = buttons->button(QDialogButtonBox::Ok))
+        {
+            ok->setText(QStringLiteral("确定"));
+        }
+        if (QPushButton *cancel = buttons->button(QDialogButtonBox::Cancel))
+        {
+            cancel->setText(QStringLiteral("取消"));
+        }
+    }
+
+    if (dialog.exec() == QDialog::Accepted)
+    {
+        return dialog.selectedColor();
+    }
+    return QColor();
+}
+
+struct HighlightColorRole
+{
+    const char *key;
+    const char *label;
+    QColor lightColor;
+    QColor darkColor;
+};
+
+using HighlightColorMap = QMap<QString, QColor>;
+
+class HighlightColorPreferences
+{
+public:
+    static const QList<HighlightColorRole> &roles()
+    {
+        static const QList<HighlightColorRole> result = {
+            {"keyword", QT_TRANSLATE_NOOP("SettingsDialog", "关键字"), QColor(0, 0, 180), QColor(86, 156, 214)},
+            {"singleLineComment", QT_TRANSLATE_NOOP("SettingsDialog", "单行注释"), QColor(0, 128, 0), QColor(106, 153, 85)},
+            {"multiLineComment", QT_TRANSLATE_NOOP("SettingsDialog", "多行注释"), QColor(0, 128, 0), QColor(106, 153, 85)},
+            {"quotation", QT_TRANSLATE_NOOP("SettingsDialog", "字符串和字符"), QColor(163, 21, 21), QColor(206, 145, 120)},
+            {"function", QT_TRANSLATE_NOOP("SettingsDialog", "函数调用"), QColor(120, 94, 50), QColor(78, 201, 176)},
+            {"preprocessor", QT_TRANSLATE_NOOP("SettingsDialog", "预处理指令"), QColor(128, 64, 0), QColor(86, 156, 214)},
+            {"number", QT_TRANSLATE_NOOP("SettingsDialog", "数字"), QColor(9, 134, 88), QColor(181, 206, 168)},
+            {"type", QT_TRANSLATE_NOOP("SettingsDialog", "基础数据类型"), QColor(0, 128, 128), QColor(78, 201, 176)},
+            {"parenthesis", QT_TRANSLATE_NOOP("SettingsDialog", "圆括号"), QColor(100, 80, 0), QColor(255, 215, 0)},
+            {"functionName", QT_TRANSLATE_NOOP("SettingsDialog", "函数声明名称"), QColor(116, 83, 37), QColor(255, 255, 160)},
+            {"controlFlow", QT_TRANSLATE_NOOP("SettingsDialog", "流程控制关键字"), QColor(175, 0, 219), QColor(197, 134, 192)},
+            {"includeHeader", QT_TRANSLATE_NOOP("SettingsDialog", "尖括号头文件"), QColor(255, 140, 0), QColor(255, 165, 0)}
+        };
+        return result;
+    }
+
+    static QString group(ThemeMode mode)
+    {
+        switch (mode)
+        {
+        case ThemeMode::Light:
+            return QStringLiteral("syntaxHighlight/light/");
+        case ThemeMode::EyeCare:
+            return QStringLiteral("syntaxHighlight/eyeCare/");
+        case ThemeMode::Dark:
+            return QStringLiteral("syntaxHighlight/dark/");
+        }
+        return QStringLiteral("syntaxHighlight/dark/");
+    }
+
+    static HighlightColorMap defaults(ThemeMode mode)
+    {
+        HighlightColorMap colors;
+        for (const HighlightColorRole &role : roles())
+        {
+            colors.insert(QString::fromLatin1(role.key), mode == ThemeMode::Dark ? role.darkColor : role.lightColor);
+        }
+        return colors;
+    }
+
+    static HighlightColorMap overrides(ThemeMode mode)
+    {
+        QSettings settings(QStringLiteral("CompilerIDE"), QStringLiteral("Compiler IDE 2.8.6"));
+        HighlightColorMap colors;
+        const QString prefix = group(mode);
+        for (const HighlightColorRole &role : roles())
+        {
+            const QString key = QString::fromLatin1(role.key);
+            const QColor color(settings.value(prefix + key).toString());
+            if (color.isValid() && color.alpha() == 255)
+            {
+                colors.insert(key, color);
+            }
+        }
+        return colors;
+    }
+
+    static HighlightColorMap load(ThemeMode mode)
+    {
+        HighlightColorMap colors = defaults(mode);
+        const HighlightColorMap customColors = overrides(mode);
+        for (auto it = customColors.cbegin(); it != customColors.cend(); ++it)
+        {
+            colors.insert(it.key(), it.value());
+        }
+        return colors;
+    }
+
+    static void save(QSettings &settings, ThemeMode mode, const HighlightColorMap &colors)
+    {
+        const HighlightColorMap defaultColors = defaults(mode);
+        const QString prefix = group(mode);
+        settings.remove(prefix + QStringLiteral("class"));
+        for (auto it = defaultColors.cbegin(); it != defaultColors.cend(); ++it)
+        {
+            const QColor color = colors.value(it.key(), it.value());
+            if (!color.isValid() || color.alpha() != 255 || color == it.value())
+            {
+                settings.remove(prefix + it.key());
+            }
+            else
+            {
+                settings.setValue(prefix + it.key(), color.name(QColor::HexRgb));
+            }
+        }
+    }
+};
+}
+
+namespace
+{
+struct CodeFormatPreferences
+{
+    int engine = 0;
+    QString clangStyle = QStringLiteral("{BasedOnStyle: LLVM, BreakBeforeBraces: Allman, InsertBraces: true, AllowShortIfStatementsOnASingleLine: Never, AllowShortLoopsOnASingleLine: false, AllowShortFunctionsOnASingleLine: None, IndentWidth: 4, SortIncludes: Never}");
+    QString clangArguments;
+    QString astyleStyle = QStringLiteral("allman");
+    QString astyleArguments = QStringLiteral("--add-braces --indent=spaces=4");
+
+    static CodeFormatPreferences load()
+    {
+        QSettings settings(QStringLiteral("CompilerIDE"), QStringLiteral("Compiler IDE 2.8.6"));
+        CodeFormatPreferences result;
+        result.engine = qBound(0, settings.value("formatting/engine", 0).toInt(), 2);
+        result.clangStyle = settings.value("formatting/clangStyle", result.clangStyle).toString();
+        result.clangArguments = settings.value("formatting/clangArguments").toString();
+        result.astyleStyle = settings.value("formatting/astyleStyle", result.astyleStyle).toString();
+        result.astyleArguments = settings.value("formatting/astyleArguments", result.astyleArguments).toString();
+        return result;
+    }
+
+    void save() const
+    {
+        QSettings settings(QStringLiteral("CompilerIDE"), QStringLiteral("Compiler IDE 2.8.6"));
+        settings.setValue("formatting/engine", engine);
+        settings.setValue("formatting/clangStyle", clangStyle);
+        settings.setValue("formatting/clangArguments", clangArguments);
+        settings.setValue("formatting/astyleStyle", astyleStyle);
+        settings.setValue("formatting/astyleArguments", astyleArguments);
+        settings.sync();
+    }
+};
+
+QString findFormatExecutable(const QString &name, const QString &compilerPath)
+{
+    const QDir app(QCoreApplication::applicationDirPath());
+    const QString executable = name + QStringLiteral(".exe");
+    if (name.compare(QStringLiteral("astyle"), Qt::CaseInsensitive) == 0)
+    {
+        const QString path = app.absoluteFilePath(QStringLiteral("AStyle/astyle.exe"));
+        if (QFileInfo(path).isFile())
+        {
+            return QDir::cleanPath(path);
+        }
+        return QString();
+    }
+    const QStringList directories = {
+        QString(), QStringLiteral("bin"), QStringLiteral("clangd/bin"), QStringLiteral("clangd"),
+        QStringLiteral("clang-format/bin"), QStringLiteral("clang-format"), QStringLiteral("LLVM/bin"),
+        QStringLiteral("AStyle"), QStringLiteral("astyle"), QStringLiteral("AStyle/bin"), QStringLiteral("astyle/bin")};
+    for (const QString &directory : directories)
+    {
+        const QString path = QDir(app.filePath(directory)).filePath(executable);
+        if (QFileInfo(path).isFile())
+        {
+            return QDir::cleanPath(path);
+        }
+    }
+    if (!compilerPath.isEmpty())
+    {
+        const QString path = QFileInfo(compilerPath).dir().filePath(executable);
+        if (QFileInfo(path).isFile())
+        {
+            return path;
+        }
+    }
+    return QStandardPaths::findExecutable(executable);
+}
+
+QStringList formatArguments(const QString &text)
+{
+    QStringList result;
+    for (const QString &line : text.split('\n'))
+    {
+        result.append(QProcess::splitCommand(line));
+    }
+    return result;
+}
+
+QString validateFormatArguments(const QStringList &arguments, bool clang)
+{
+    const QStringList clangAllowed = {"fallback-style", "sort-includes", "Werror", "Wno-error", "fail-on-incomplete-format", "qualifier-alignment", "lines", "offset", "length"};
+    const QStringList astyleBlocked = {"stdin", "stdout", "errors-to-stdout", "help", "version", "verbose", "formatted", "recursive", "dry-run", "suffix", "exclude", "options", "project", "quiet", "ignore-exclude-errors", "ignore-exclude-errors-x", "preserve-date", "html", "print-options"};
+    for (const QString &argument : arguments)
+    {
+        if (!argument.startsWith("--"))
+        {
+            return QObject::tr("请使用 --选项 或 --选项=值 的形式，不要输入程序名、文件名或重定向符号：%1").arg(argument);
+        }
+        const QString key = argument.mid(2).section('=', 0, 0);
+        if ((clang && !clangAllowed.contains(key)) || (!clang && (key.isEmpty() || key == "style" || astyleBlocked.contains(key))))
+        {
+            return QObject::tr("此参数不适用于 IDE 的标准输入/输出格式化：%1").arg(argument);
+        }
+    }
+    return QString();
+}
+
+QString quoteFormatArgument(const QString &argument)
+{
+    if (!argument.contains(QRegularExpression(QStringLiteral("[\\s\"]"))))
+    {
+        return argument;
+    }
+    QString quoted = argument;
+    quoted.replace('"', QStringLiteral("\"\"\""));
+    return QStringLiteral("\"") + quoted + QStringLiteral("\"");
+}
+
+struct CodeFormatResult
+{
+    QString text;
+    QString error;
+};
+
+CodeFormatResult runFormatProcess(const QString &program, const QStringList &arguments, const QString &source, const QString &workingDirectory)
+{
+    QProcess process;
+    process.setWorkingDirectory(workingDirectory);
+    process.start(program, arguments);
+    if (!process.waitForStarted(3000))
+    {
+        return {QString(), QObject::tr("无法启动格式化程序：%1").arg(process.errorString())};
+    }
+    const QByteArray input = source.toUtf8();
+    if (process.write(input) != input.size())
+    {
+        process.kill();
+        process.waitForFinished(1000);
+        return {QString(), QObject::tr("无法将源代码写入格式化程序。")};
+    }
+    process.closeWriteChannel();
+    if (!process.waitForFinished(15000))
+    {
+        process.kill();
+        process.waitForFinished(1000);
+        return {QString(), QObject::tr("格式化程序运行超时。")};
+    }
+    const QByteArray output = process.readAllStandardOutput();
+    const QString diagnostics = QString::fromUtf8(process.readAllStandardError()).trimmed();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0 || (!source.trimmed().isEmpty() && output.trimmed().isEmpty()))
+    {
+        return {QString(), QObject::tr("格式化失败（退出代码 %1）：%2").arg(process.exitCode()).arg(diagnostics.isEmpty() ? QObject::tr("没有有效输出") : diagnostics)};
+    }
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    QString text = decoder(output);
+    if (decoder.hasError() || text.contains(QChar::Null))
+    {
+        return {QString(), QObject::tr("格式化程序返回的内容不是有效的 UTF-8 源代码。")};
+    }
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace('\r', '\n');
+    return {text, QString()};
+}
+
+CodeFormatResult runClangdFormatting(const QString &program, const QString &style, const QString &source, const QString &fileName)
+{
+    QTemporaryDir temporary;
+    if (!temporary.isValid())
+    {
+        return {QString(), QObject::tr("无法创建 clangd 格式化临时目录。")};
+    }
+    QString target = QDir(temporary.path()).filePath(QFileInfo(fileName).fileName());
+    const QString selectedStyle = style.trimmed();
+    if (selectedStyle.compare(QStringLiteral("file"), Qt::CaseInsensitive) == 0)
+    {
+        target = fileName;
+    }
+    else
+    {
+        QByteArray config;
+        if (selectedStyle.startsWith(QStringLiteral("file:")))
+        {
+            const QString configPath = QDir(QFileInfo(fileName).absolutePath()).absoluteFilePath(selectedStyle.mid(5));
+            QFile input(configPath);
+            if (!input.open(QIODevice::ReadOnly))
+            {
+                return {QString(), QObject::tr("无法读取 clang-format 配置：%1").arg(configPath)};
+            }
+            config = input.readAll();
+        }
+        else if (selectedStyle.startsWith('{') || selectedStyle.contains(':'))
+        {
+            config = selectedStyle.toUtf8();
+        }
+        else
+        {
+            config = (QStringLiteral("BasedOnStyle: ") + selectedStyle + '\n').toUtf8();
+        }
+        QFile file(QDir(temporary.path()).filePath(QStringLiteral(".clang-format")));
+        if (!file.open(QIODevice::WriteOnly) || file.write(config) != config.size() || !file.flush())
+        {
+            return {QString(), QObject::tr("无法写入临时 clang-format 配置。")};
+        }
+    }
+
+    QProcess process;
+    process.setWorkingDirectory(temporary.path());
+    process.start(program, {QStringLiteral("--background-index=false"), QStringLiteral("--clang-tidy=false"), QStringLiteral("--enable-config=false")});
+    if (!process.waitForStarted(3000))
+    {
+        return {QString(), QObject::tr("无法启动 clangd：%1").arg(process.errorString())};
+    }
+    const auto cleanup = qScopeGuard([&process]()
+    {
+        if (process.state() != QProcess::NotRunning)
+        {
+            process.kill();
+            process.waitForFinished(1000);
+        }
+    });
+    auto send = [&process](QJsonObject message)
+    {
+        message.insert("jsonrpc", "2.0");
+        const QByteArray payload = QJsonDocument(message).toJson(QJsonDocument::Compact);
+        const QByteArray frame = "Content-Length: " + QByteArray::number(payload.size()) + "\r\n\r\n" + payload;
+        return process.write(frame) == frame.size();
+    };
+    QByteArray buffer;
+    QElapsedTimer timer;
+    timer.start();
+    auto receive = [&](int id, QJsonObject &response)
+    {
+        while (timer.elapsed() < 15000)
+        {
+            buffer.append(process.readAllStandardOutput());
+            qsizetype end = buffer.indexOf("\r\n\r\n");
+            while (end >= 0)
+            {
+                qsizetype length = -1;
+                for (const QByteArray &line : buffer.left(end).split('\n'))
+                {
+                    if (line.toLower().startsWith("content-length:"))
+                    {
+                        bool ok = false;
+                        length = line.mid(15).trimmed().toLongLong(&ok);
+                        if (!ok)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                if (length < 0 || length > 128 * 1024 * 1024)
+                {
+                    return false;
+                }
+                if (buffer.size() - end - 4 < length)
+                {
+                    break;
+                }
+                const QJsonObject message = QJsonDocument::fromJson(buffer.mid(end + 4, length)).object();
+                buffer.remove(0, end + 4 + length);
+                if (message.value("id").toInt(-1) == id && !message.contains("method"))
+                {
+                    response = message;
+                    return true;
+                }
+                if (message.contains("id") && message.contains("method"))
+                {
+                    send({{"id", message.value("id")}, {"error", QJsonObject{{"code", -32601}, {"message", "Method not supported"}}}});
+                }
+                end = buffer.indexOf("\r\n\r\n");
+            }
+            if (process.state() == QProcess::NotRunning)
+            {
+                return false;
+            }
+            process.waitForReadyRead(qMax(1, 15000 - static_cast<int>(timer.elapsed())));
+        }
+        return false;
+    };
+    const QString uri = QUrl::fromLocalFile(target).toString(QUrl::FullyEncoded);
+    const QString root = QUrl::fromLocalFile(QFileInfo(target).absolutePath()).toString(QUrl::FullyEncoded);
+    const QJsonObject capabilities{{"general", QJsonObject{{"positionEncodings", QJsonArray{"utf-16"}}}}, {"offsetEncoding", QJsonArray{"utf-16"}}};
+    QJsonObject reply;
+    if (!send({{"id", 1}, {"method", "initialize"}, {"params", QJsonObject{{"processId", QJsonValue::Null}, {"rootUri", root}, {"capabilities", capabilities}}}}) || !receive(1, reply) || reply.contains("error"))
+    {
+        return {QString(), QObject::tr("clangd 格式化会话初始化失败。")};
+    }
+    const QJsonObject server = reply.value("result").toObject();
+    const QString encoding = server.value("capabilities").toObject().value("positionEncoding").toString(server.value("offsetEncoding").toString("utf-16"));
+    if (encoding != "utf-16")
+    {
+        return {QString(), QObject::tr("clangd 未使用 UTF-16 文档位置编码。")};
+    }
+    const QString suffix = QFileInfo(target).suffix().toLower();
+    const QString language = suffix == "c" ? QStringLiteral("c") : QStringLiteral("cpp");
+    if (!send({{"method", "initialized"}, {"params", QJsonObject()}}) ||
+        !send({{"method", "textDocument/didOpen"}, {"params", QJsonObject{{"textDocument", QJsonObject{{"uri", uri}, {"languageId", language}, {"version", 1}, {"text", source}}}}}}) ||
+        !send({{"id", 2}, {"method", "textDocument/formatting"}, {"params", QJsonObject{{"textDocument", QJsonObject{{"uri", uri}}}, {"options", QJsonObject{{"tabSize", 4}, {"insertSpaces", true}}}}}}) || !receive(2, reply))
+    {
+        return {QString(), QObject::tr("clangd 格式化请求失败或超时。")};
+    }
+    if (reply.contains("error"))
+    {
+        return {QString(), reply.value("error").toObject().value("message").toString(QObject::tr("clangd 格式化失败。"))};
+    }
+    const QString diagnostics = QString::fromUtf8(process.readAllStandardError());
+    if (diagnostics.contains("Error reading", Qt::CaseInsensitive) || diagnostics.contains("Unknown value", Qt::CaseInsensitive) || diagnostics.contains("unknown key", Qt::CaseInsensitive) || diagnostics.contains("Invalid argument", Qt::CaseInsensitive) || diagnostics.contains("Error parsing", Qt::CaseInsensitive))
+    {
+        return {QString(), QObject::tr("clang-format 配置有误：\n%1").arg(diagnostics.right(4000))};
+    }
+    const QJsonValue result = reply.value("result");
+    if (result.isNull())
+    {
+        return {source, QString()};
+    }
+    if (!result.isArray())
+    {
+        return {QString(), QObject::tr("clangd 返回了无效的格式化结果。")};
+    }
+    QList<qsizetype> starts{0};
+    for (qsizetype i = 0; i < source.size(); ++i)
+    {
+        if (source.at(i) == '\n')
+        {
+            starts.append(i + 1);
+        }
+    }
+    auto position = [&](const QJsonObject &p) -> qsizetype
+    {
+        const int line = p.value("line").toInt(-1);
+        const int column = p.value("character").toInt(-1);
+        if (line < 0 || line >= starts.size() || column < 0)
+        {
+            return -1;
+        }
+        const qsizetype limit = line + 1 < starts.size() ? starts.at(line + 1) - 1 : source.size();
+        return column <= limit - starts.at(line) ? starts.at(line) + column : -1;
+    };
+    struct Edit
+    {
+        qsizetype start;
+        qsizetype end;
+        QString text;
+    };
+    QList<Edit> edits;
+    for (const QJsonValue &value : result.toArray())
+    {
+        const QJsonObject edit = value.toObject();
+        const QJsonObject range = edit.value("range").toObject();
+        const qsizetype start = position(range.value("start").toObject());
+        const qsizetype end = position(range.value("end").toObject());
+        if (start < 0 || end < start || !edit.value("newText").isString())
+        {
+            return {QString(), QObject::tr("clangd 返回了无效的文本编辑范围。")};
+        }
+        edits.append(Edit{start, end, edit.value("newText").toString()});
+    }
+    std::stable_sort(edits.begin(), edits.end(), [](const Edit &a, const Edit &b)
+    {
+        return a.start > b.start;
+    });
+    QString formatted = source;
+    qsizetype previous = source.size();
+    for (const Edit &edit : edits)
+    {
+        if (edit.end > previous)
+        {
+            return {QString(), QObject::tr("clangd 返回了重叠的文本编辑范围。")};
+        }
+        formatted.replace(edit.start, edit.end - edit.start, edit.text);
+        previous = edit.start;
+    }
+    send({{"id", 3}, {"method", "shutdown"}, {"params", QJsonValue::Null}});
+    if (receive(3, reply))
+    {
+        send({{"method", "exit"}});
+        process.closeWriteChannel();
+        process.waitForFinished(500);
+    }
+    return {formatted, QString()};
+}
+}
+
+class FluentTitleBarThemeController final : public QObject
+{
+public:
+    static void setThemeMode(ThemeMode mode)
+    {
+        currentThemeMode() = mode;
+        qApp->setProperty("compilerIDECurrentTheme", static_cast<int>(mode));
+        fluent::FluentElement::setTheme(mode == ThemeMode::Dark
+                                            ? fluent::FluentElement::Dark
+                                            : fluent::FluentElement::Light);
+    }
+
+    static void refreshAll()
+    {
+        const auto windows = QApplication::topLevelWidgets();
+        for (QWidget *widget : windows)
+        {
+            apply(widget);
+        }
+    }
+
+    static void apply(QWidget *widget)
+    {
+#ifdef Q_OS_WIN
+        if (!widget || !widget->isWindow() || !widget->windowHandle() ||
+            widget->windowFlags().testFlag(Qt::FramelessWindowHint))
+        {
+            return;
+        }
+
+        const HWND hwnd = reinterpret_cast<HWND>(widget->internalWinId());
+        if (!hwnd || !IsWindow(hwnd) ||
+            (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION)
+        {
+            return;
+        }
+
+        constexpr DWORD immersiveDarkModeAttribute = 20;
+        constexpr DWORD legacyImmersiveDarkModeAttribute = 19;
+        constexpr DWORD borderColorAttribute = 34;
+        constexpr DWORD captionColorAttribute = 35;
+        constexpr DWORD textColorAttribute = 36;
+        constexpr COLORREF systemDefaultColor = 0xFFFFFFFF;
+
+        HIGHCONTRASTW contrast = {};
+        contrast.cbSize = sizeof(contrast);
+        const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                                  (contrast.dwFlags & HCF_HIGHCONTRASTON);
+        const bool dark = currentThemeMode() == ThemeMode::Dark && !highContrast;
+        BOOL useDarkMode = dark ? TRUE : FALSE;
+        if (FAILED(DwmSetWindowAttribute(hwnd, immersiveDarkModeAttribute, &useDarkMode, sizeof(useDarkMode))))
+        {
+            DwmSetWindowAttribute(hwnd, legacyImmersiveDarkModeAttribute, &useDarkMode, sizeof(useDarkMode));
+        }
+
+        if (highContrast)
+        {
+            DwmSetWindowAttribute(hwnd, borderColorAttribute, &systemDefaultColor, sizeof(systemDefaultColor));
+            DwmSetWindowAttribute(hwnd, captionColorAttribute, &systemDefaultColor, sizeof(systemDefaultColor));
+            DwmSetWindowAttribute(hwnd, textColorAttribute, &systemDefaultColor, sizeof(systemDefaultColor));
+            return;
+        }
+
+        const bool eyeCare = currentThemeMode() == ThemeMode::EyeCare;
+        const bool active = widget->isActiveWindow();
+        QColor background = dark ? QColor("#353535") : eyeCare ? QColor("#FDF6E3") : QApplication::palette().color(QPalette::Window);
+        QColor foreground = dark ? QColor("#FFFFFF") : eyeCare ? QColor("#3B3A32") : QColor("#1A1A1A");
+        QColor border = dark ? QColor("#505050") : eyeCare ? QColor("#D8CBA8") : QColor("#D1D1D1");
+
+        const auto blend = [](const QColor &base, const QColor &overlay, qreal weight)
+        {
+            const qreal amount = qBound<qreal>(0.0, weight * overlay.alphaF(), 1.0);
+            return QColor::fromRgbF(base.redF() * (1.0 - amount) + overlay.redF() * amount,
+                                    base.greenF() * (1.0 - amount) + overlay.greenF() * amount,
+                                    base.blueF() * (1.0 - amount) + overlay.blueF() * amount);
+        };
+
+        const auto fluentTheme = dark ? fluent::FluentElement::Dark : fluent::FluentElement::Light;
+        const auto &colors = fluent::ThemeRegistry::instance().colors(fluentTheme);
+        if (!eyeCare)
+        {
+            background = blend(background, colors.bgCanvas, 0.25);
+            foreground = blend(background, active ? colors.textPrimary : colors.textSecondary, 1.0);
+            border = blend(background, colors.strokeSurface, 1.0);
+        }
+        else
+        {
+            background = blend(background, colors.bgCanvas, 0.08);
+            foreground = blend(foreground, active ? colors.textPrimary : colors.textSecondary, 0.15);
+            border = blend(border, colors.strokeSurface, 0.35);
+        }
+
+        if (!active)
+        {
+            foreground = blend(foreground, background, 0.20);
+        }
+
+        const COLORREF captionColor = RGB(background.red(), background.green(), background.blue());
+        const COLORREF textColor = RGB(foreground.red(), foreground.green(), foreground.blue());
+        const COLORREF frameColor = RGB(border.red(), border.green(), border.blue());
+        DwmSetWindowAttribute(hwnd, captionColorAttribute, &captionColor, sizeof(captionColor));
+        DwmSetWindowAttribute(hwnd, textColorAttribute, &textColor, sizeof(textColor));
+        DwmSetWindowAttribute(hwnd, borderColorAttribute, &frameColor, sizeof(frameColor));
+#else
+        Q_UNUSED(widget);
+#endif
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        switch (event->type())
+        {
+        case QEvent::Show:
+        case QEvent::WinIdChange:
+        case QEvent::WindowActivate:
+        case QEvent::WindowDeactivate:
+        case QEvent::WindowStateChange:
+        case QEvent::ActivationChange:
+        {
+            QWidget *widget = qobject_cast<QWidget *>(watched);
+            if (!widget || !widget->isWindow() ||
+                widget->windowFlags().testFlag(Qt::FramelessWindowHint))
+            {
+                break;
+            }
+            if (event->type() == QEvent::WinIdChange && !widget->internalWinId())
+            {
+                break;
+            }
+            apply(widget);
+            const QPointer<QWidget> guardedWidget(widget);
+            QTimer::singleShot(0, this, [guardedWidget]()
+            {
+                if (guardedWidget && guardedWidget->isVisible())
+                {
+                    apply(guardedWidget.data());
+                }
+            });
+            break;
+        }
+        default:
+        {
+            break;
+        }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    static ThemeMode &currentThemeMode()
+    {
+        static ThemeMode mode = ThemeMode::Dark;
+        return mode;
+    }
 };
 
 enum class CompletionAcceptMode
@@ -891,7 +1608,6 @@ private:
     QFontComboBox *fontCombo;
     QSpinBox *fontSizeSpin;
     QCheckBox *codeBeautifyCheck;
-    QCheckBox *splashCheck;
     QCheckBox *welcomeCheck;
     QCheckBox *codeCompletionCheck;
     QComboBox *completionAcceptCombo = nullptr;
@@ -915,6 +1631,7 @@ private:
     QMap<QString, SlidingSwitch *> m_sidebarSwitches;
     QLabel *m_sidebarSelectionCountLabel = nullptr;
     QPointer<QFrame> m_sidebarToast;
+    QMap<ThemeMode, HighlightColorMap> m_highlightColors;
 
     QString findCompilerInPath(const QString &basePath);
     QString findDebuggerFromCompilerPath(const QString &compilerPath);
@@ -923,6 +1640,7 @@ private:
     void saveCustomCompletions();
     void refreshSidebarSelectionCount();
     void showSidebarSelectionWarning(const QString &message);
+    QWidget *createHighlightColorPage(ThemeMode currentTheme, const QString &groupBoxStyle, const QString &infoTextColor);
 };
 
 SettingsDialog::SettingsDialog(QWidget *parent,
@@ -999,11 +1717,13 @@ SettingsDialog::SettingsDialog(QWidget *parent,
 
     QListWidgetItem *compilerItem = new QListWidgetItem(tr("  编译器设置"));
     QListWidgetItem *editorItem = new QListWidgetItem(tr("  编辑器设置"));
+    QListWidgetItem *highlightItem = new QListWidgetItem(tr("  代码高亮颜色"));
     QListWidgetItem *customCompItem = new QListWidgetItem(tr("  自定义代码补全"));
     QListWidgetItem *sidebarItem = new QListWidgetItem(tr("  侧边栏管理"));
 
     navList->addItem(compilerItem);
     navList->addItem(editorItem);
+    navList->addItem(highlightItem);
     navList->addItem(customCompItem);
     navList->addItem(sidebarItem);
     navList->setCurrentRow(0);
@@ -1233,7 +1953,7 @@ SettingsDialog::SettingsDialog(QWidget *parent,
     autoQuotesCheck = new QCheckBox(tr("启用自动引号补全"));
     autoQuotesCheck->setChecked(autoQuotes);
 
-    codeBeautifyCheck = new QCheckBox(tr("启用代码美化"));
+    codeBeautifyCheck = new QCheckBox(tr("启用自动代码美化"));
     codeBeautifyCheck->setChecked(codeBeautify);
 
     codeCompletionCheck = new QCheckBox(tr("启用代码补全"));
@@ -1312,12 +2032,9 @@ SettingsDialog::SettingsDialog(QWidget *parent,
 
     editorLayout->addRow(tr("主题:"), themeCombo);
 
-    splashCheck = new QCheckBox(tr("启用启动界面"));
     welcomeCheck = new QCheckBox(tr("启用欢迎界面"));
-    splashCheck->setChecked(settings.value("enableSplash", false).toBool());
     welcomeCheck->setChecked(settings.value("enableWelcome", true).toBool());
 
-    editorLayout->addRow(splashCheck);
     editorLayout->addRow(welcomeCheck);
     editorLayout->addRow(autoBracketsCheck);
     editorLayout->addRow(autoQuotesCheck);
@@ -1350,6 +2067,7 @@ SettingsDialog::SettingsDialog(QWidget *parent,
 
     contentStack->addWidget(compilerPage);
     contentStack->addWidget(editorPage);
+    contentStack->addWidget(createHighlightColorPage(currentTheme, groupBoxStyle, infoTextColor));
 
     QWidget *customCompPage = new QWidget;
     QVBoxLayout *customCompPageLayout = new QVBoxLayout(customCompPage);
@@ -1719,9 +2437,13 @@ SettingsDialog::SettingsDialog(QWidget *parent,
         }
 
         QSettings settings("CompilerIDE", "Compiler IDE 2.8.6");
-        settings.setValue("enableSplash", splashCheck->isChecked());
         settings.setValue("enableWelcome", welcomeCheck->isChecked());
         settings.setValue("showIndentGuides", showIndentGuidesCheck->isChecked());
+        for (auto it = m_highlightColors.cbegin(); it != m_highlightColors.cend(); ++it)
+        {
+            HighlightColorPreferences::save(settings, it.key(), it.value());
+        }
+        settings.sync();
         saveCustomCompletions();
         accept();
     });
@@ -1810,6 +2532,140 @@ SettingsDialog::SettingsDialog(QWidget *parent,
             });
 
     setLayout(mainLayout);
+}
+
+QWidget *SettingsDialog::createHighlightColorPage(ThemeMode currentTheme, const QString &groupBoxStyle, const QString &infoTextColor)
+{
+    QWidget *page = new QWidget;
+    QVBoxLayout *pageLayout = new QVBoxLayout(page);
+    pageLayout->setContentsMargins(24, 24, 24, 24);
+
+    QScrollArea *scrollArea = new QScrollArea(page);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    QWidget *content = new QWidget;
+    QVBoxLayout *contentLayout = new QVBoxLayout(content);
+    contentLayout->setSpacing(16);
+
+    QGroupBox *group = new QGroupBox(tr("代码高亮颜色"), content);
+    group->setStyleSheet(groupBoxStyle);
+    QVBoxLayout *groupLayout = new QVBoxLayout(group);
+    groupLayout->setSpacing(12);
+
+    QLabel *description = new QLabel(tr("三个主题的高亮颜色独立保存。请选择要编辑的主题，点击颜色按钮进行修改。保存设置后生效，取消则放弃本次修改。"), group);
+    description->setWordWrap(true);
+    description->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 9pt; }").arg(infoTextColor));
+    groupLayout->addWidget(description);
+
+    QGroupBox *modeBox = new QGroupBox(tr("高亮主题"), group);
+    QVBoxLayout *modeLayout = new QVBoxLayout(modeBox);
+    QButtonGroup *modeGroup = new QButtonGroup(modeBox);
+    modeGroup->setExclusive(true);
+
+    const QList<QPair<ThemeMode, QString>> modes = {
+        {ThemeMode::Light, tr("亮色模式")},
+        {ThemeMode::Dark, tr("暗色模式")},
+        {ThemeMode::EyeCare, tr("护眼模式")}};
+    for (const auto &mode : modes)
+    {
+        QRadioButton *button = new QRadioButton(mode.second, modeBox);
+        modeGroup->addButton(button, static_cast<int>(mode.first));
+        modeLayout->addWidget(button);
+        button->setChecked(mode.first == currentTheme);
+    }
+    if (!modeGroup->checkedButton())
+    {
+        modeGroup->button(static_cast<int>(ThemeMode::Light))->setChecked(true);
+    }
+    groupLayout->addWidget(modeBox);
+
+    QPushButton *resetButton = new QPushButton(tr("恢复默认设置"), group);
+    resetButton->setAutoDefault(false);
+    resetButton->setToolTip(tr("仅恢复当前选中的高亮主题，不影响其他主题。"));
+
+    QHBoxLayout *resetLayout = new QHBoxLayout;
+    resetLayout->addStretch();
+    resetLayout->addWidget(resetButton);
+    groupLayout->addLayout(resetLayout);
+
+    for (ThemeMode mode : {ThemeMode::Light, ThemeMode::Dark, ThemeMode::EyeCare})
+    {
+        m_highlightColors.insert(mode, HighlightColorPreferences::load(mode));
+    }
+
+    const auto selectedTheme = [modeGroup]()
+    {
+        return static_cast<ThemeMode>(modeGroup->checkedId());
+    };
+
+    const auto updateButton = [](QPushButton *button, const QColor &color)
+    {
+        const QString hex = color.name(QColor::HexRgb).toUpper();
+        const int brightness = (299 * color.red() + 587 * color.green() + 114 * color.blue()) / 1000;
+        const QString foreground = brightness >= 145 ? QStringLiteral("#000000") : QStringLiteral("#FFFFFF");
+        button->setText(hex);
+        button->setStyleSheet(QStringLiteral("QPushButton { background-color: %1; color: %2; border: 1px solid #888888; border-radius: 5px; padding: 5px 16px; font-weight: normal; } QPushButton:focus { border: 2px solid #0A84FF; }").arg(hex, foreground));
+    };
+
+    QFormLayout *form = new QFormLayout;
+    form->setVerticalSpacing(8);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    QMap<QString, QPushButton *> buttons;
+    for (const HighlightColorRole &role : HighlightColorPreferences::roles())
+    {
+        const QString key = QString::fromLatin1(role.key);
+        const QString label = QCoreApplication::translate("SettingsDialog", role.label);
+        QPushButton *button = new QPushButton(group);
+        button->setAutoDefault(false);
+        button->setMinimumWidth(120);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setAccessibleName(label);
+        buttons.insert(key, button);
+        form->addRow(label, button);
+
+        connect(button, &QPushButton::clicked, this, [this, button, key, label, selectedTheme, updateButton]()
+        {
+            const ThemeMode mode = selectedTheme();
+            const QColor currentColor = m_highlightColors.value(mode).value(key);
+            const QColor color = selectHighlightColor(currentColor, this, tr("选择%1颜色").arg(label));
+            if (color.isValid())
+            {
+                m_highlightColors[mode].insert(key, color);
+                updateButton(button, color);
+            }
+        });
+    }
+    groupLayout->addLayout(form);
+
+    const auto refreshButtons = [this, selectedTheme, buttons, updateButton]()
+    {
+        const HighlightColorMap colors = m_highlightColors.value(selectedTheme());
+        for (auto it = buttons.cbegin(); it != buttons.cend(); ++it)
+        {
+            updateButton(it.value(), colors.value(it.key()));
+        }
+    };
+
+    connect(modeGroup, &QButtonGroup::idToggled, this, [refreshButtons](int, bool checked)
+    {
+        if (checked)
+        {
+            refreshButtons();
+        }
+    });
+    connect(resetButton, &QPushButton::clicked, this, [this, selectedTheme, refreshButtons]()
+    {
+        const ThemeMode mode = selectedTheme();
+        m_highlightColors[mode] = HighlightColorPreferences::defaults(mode);
+        refreshButtons();
+    });
+    refreshButtons();
+
+    contentLayout->addWidget(group);
+    contentLayout->addStretch();
+    scrollArea->setWidget(content);
+    pageLayout->addWidget(scrollArea);
+    return page;
 }
 
 bool SettingsDialog::eventFilter(QObject *obj, QEvent *event)
@@ -2431,220 +3287,6 @@ void SettingsDialog::browseCompilerPath()
     {
         compilerPathEdit->setText(path);
     }
-}
-
-// 启动界面
-class SplashScreen : public QWidget
-{
-    Q_OBJECT
-
-public:
-    explicit SplashScreen(QWidget *parent = nullptr);
-    ~SplashScreen();
-
-    void showWithAnimation();
-    void hideWithAnimation();
-
-protected:
-    void paintEvent(QPaintEvent *event) override;
-
-private slots:
-    void onHideAnimationFinished();
-
-signals:
-    void hidden();
-
-private:
-    void setupUI();
-    void setupAnimations();
-
-    QLabel *titleLabel;
-    QLabel *versionLabel;
-    QLabel *loadingLabel;
-    QProgressBar *progressBar;
-    QVBoxLayout *mainLayout;
-
-    QPropertyAnimation *showAnimation;
-    QPropertyAnimation *hideAnimation;
-    QGraphicsOpacityEffect *opacityEffect;
-
-    QTimer *progressTimer;
-    int progressValue;
-};
-
-SplashScreen::SplashScreen(QWidget *parent)
-    : QWidget(parent), progressValue(0)
-{
-    setWindowFlags(Qt::FramelessWindowHint | Qt::SplashScreen);
-    setAttribute(Qt::WA_TranslucentBackground);
-    setFixedSize(600, 400);
-
-    setupUI();
-    setupAnimations();
-
-    QScreen *screen = QGuiApplication::primaryScreen();
-    QRect screenGeometry = screen->geometry();
-    move(screenGeometry.center() - rect().center());
-}
-
-SplashScreen::~SplashScreen()
-{
-    if (progressTimer)
-    {
-        progressTimer->stop();
-        delete progressTimer;
-    }
-}
-
-void SplashScreen::setupUI()
-{
-    mainLayout = new QVBoxLayout(this);
-    mainLayout->setSpacing(20);
-    mainLayout->setContentsMargins(40, 40, 40, 40);
-
-    titleLabel = new QLabel("Compiler IDE", this);
-    titleLabel->setAlignment(Qt::AlignCenter);
-    QFont titleFont("Arial", 32, QFont::Bold);
-    titleLabel->setFont(titleFont);
-    titleLabel->setStyleSheet("color: #2E86AB; background: transparent;");
-
-    versionLabel = new QLabel("Version " + IDE_VERSION, this);
-    versionLabel->setAlignment(Qt::AlignCenter);
-    QFont versionFont("Arial", 14, QFont::Normal);
-    versionLabel->setFont(versionFont);
-    versionLabel->setStyleSheet("color: #A23B72; background: transparent;");
-
-    loadingLabel = new QLabel("正在启动...", this);
-    loadingLabel->setAlignment(Qt::AlignCenter);
-    QFont loadingFont("Arial", 10, QFont::Normal);
-    loadingLabel->setFont(loadingFont);
-    loadingLabel->setStyleSheet("color: #F18F01; background: transparent;");
-
-    progressBar = new QProgressBar(this);
-    progressBar->setRange(0, 100);
-    progressBar->setValue(0);
-    progressBar->setTextVisible(false);
-    progressBar->setFixedHeight(6);
-    progressBar->setStyleSheet(
-        "QProgressBar {"
-        "    border: none;"
-        "    background: rgba(255, 255, 255, 30);"
-        "    border-radius: 3px;"
-        "}"
-        "QProgressBar::chunk {"
-        "    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
-        "    stop:0 #2E86AB, stop:0.5 #A23B72, stop:1 #F18F01);"
-        "    border-radius: 3px;"
-        "}");
-
-    mainLayout->addStretch();
-    mainLayout->addWidget(titleLabel);
-    mainLayout->addWidget(versionLabel);
-    mainLayout->addStretch();
-    mainLayout->addWidget(loadingLabel);
-    mainLayout->addWidget(progressBar);
-
-    opacityEffect = new QGraphicsOpacityEffect(this);
-    opacityEffect->setOpacity(0.0);
-    setGraphicsEffect(opacityEffect);
-}
-
-void SplashScreen::setupAnimations()
-{
-    showAnimation = new QPropertyAnimation(opacityEffect, "opacity", this);
-    showAnimation->setDuration(800);
-    showAnimation->setStartValue(0.0);
-    showAnimation->setEndValue(1.0);
-    showAnimation->setEasingCurve(QEasingCurve::OutCubic);
-
-    hideAnimation = new QPropertyAnimation(opacityEffect, "opacity", this);
-    hideAnimation->setDuration(600);
-    hideAnimation->setStartValue(1.0);
-    hideAnimation->setEndValue(0.0);
-    hideAnimation->setEasingCurve(QEasingCurve::InCubic);
-    connect(hideAnimation, &QPropertyAnimation::finished, this, &SplashScreen::onHideAnimationFinished);
-
-    progressTimer = new QTimer(this);
-    connect(progressTimer, &QTimer::timeout, this, [this]()
-            {
-                progressValue += 2;
-                progressBar->setValue(progressValue);
-
-                if (progressValue < 25)
-                {
-                    loadingLabel->setText("正在初始化核心模块...");
-                }
-                else if (progressValue < 50)
-                {
-                    loadingLabel->setText("正在加载编辑器组件...");
-                }
-                else if (progressValue < 75)
-                {
-
-loadingLabel->setText("正在配置编译器设置...");
-                }
-                else
-                {
-                    loadingLabel->setText("正在准备用户界面...");
-                }
-
-                if (progressValue >= 100)
-                {
-                    progressTimer->stop();
-                    hideWithAnimation();
-                }
-            });
-}
-
-void SplashScreen::showWithAnimation()
-{
-    show();
-    showAnimation->start();
-    progressTimer->start(30);
-}
-
-void SplashScreen::hideWithAnimation()
-{
-    hideAnimation->start();
-}
-
-void SplashScreen::onHideAnimationFinished()
-{
-    hide();
-    emit hidden();
-}
-
-void SplashScreen::paintEvent(QPaintEvent *event)
-{
-    Q_UNUSED(event)
-
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    QLinearGradient gradient(0, 0, width(), height());
-    gradient.setColorAt(0, QColor(30, 30, 40));
-    gradient.setColorAt(0.5, QColor(40, 40, 55));
-    gradient.setColorAt(1, QColor(25, 25, 35));
-
-    painter.setBrush(gradient);
-    painter.setPen(Qt::NoPen);
-    painter.drawRoundedRect(rect(), 20, 20);
-
-    QPixmap logo(":/icons/CompilerIDE_logo.png");
-    if (!logo.isNull())
-    {
-        logo = logo.scaled(80, 80, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        painter.drawPixmap(width() / 2 - logo.width() / 2, 60, logo);
-    }
-
-    QPen borderPen(QColor(100, 100, 150, 100));
-    borderPen.setWidth(2);
-    painter.setPen(borderPen);
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 20, 20);
-
-    painter.setPen(QPen(QColor(46, 134, 171, 50), 3));
-    painter.drawLine(50, height() - 50, width() - 50, height() - 50);
 }
 
 struct NewFileThemeColors
@@ -4467,15 +5109,24 @@ public:
     explicit CppHighlighter(QTextDocument *parent = nullptr);
 
     void setDarkTheme(bool dark, bool rehighlightDocument = true);
+    void setThemeMode(ThemeMode mode, bool rehighlightDocument = true);
 
 protected:
     void highlightBlock(const QString &text) override;
 
 private:
+    enum class RuleKind
+    {
+        Normal,
+        SingleLineComment,
+        FunctionName
+    };
+
     struct HighlightingRule
     {
         QRegularExpression pattern;
         QTextCharFormat format;
+        RuleKind kind = RuleKind::Normal;
     };
     QVector<HighlightingRule> highlightingRules;
 
@@ -4487,7 +5138,6 @@ private:
     QTextCharFormat controlFlowFormat;
 
     QTextCharFormat keywordFormat;
-    QTextCharFormat classFormat;
     QTextCharFormat singleLineCommentFormat;
     QTextCharFormat multiLineCommentFormat;
     QTextCharFormat quotationFormat;
@@ -4502,7 +5152,8 @@ private:
     bool isDarkTheme;
 
     void setupColors();
-    void rebuildHighlightingRules();
+    ThemeMode m_themeMode = ThemeMode::Dark;
+    void rebuildHighlightingRules(const QColor &customIncludeHeaderColor);
 };
 
 CppHighlighter::CppHighlighter(QTextDocument *parent)
@@ -4651,7 +5302,7 @@ void CppHighlighter::highlightBlock(const QString &text)
 
     for (const HighlightingRule &rule : highlightingRules)
     {
-        if (rule.format == singleLineCommentFormat)
+        if (rule.kind == RuleKind::SingleLineComment)
         {
             continue;
         }
@@ -4668,7 +5319,7 @@ void CppHighlighter::highlightBlock(const QString &text)
                 continue;
             }
 
-            if (rule.format == functionNameFormat && match.lastCapturedIndex() >= 2)
+            if (rule.kind == RuleKind::FunctionName && match.lastCapturedIndex() >= 2)
             {
                 int funcStart = match.capturedStart(2);
                 if (!isInCommentOrString(funcStart, match.capturedLength(2)))
@@ -4748,7 +5399,7 @@ void CppHighlighter::highlightBlock(const QString &text)
     }
 }
 
-void CppHighlighter::rebuildHighlightingRules()
+void CppHighlighter::rebuildHighlightingRules(const QColor &customIncludeHeaderColor)
 {
     highlightingRules.clear();
 
@@ -4790,11 +5441,6 @@ void CppHighlighter::rebuildHighlightingRules()
         highlightingRules.append(rule);
     }
 
-    HighlightingRule classRule;
-    classRule.pattern = QRegularExpression("\\bQ[A-Za-z]+\\b");
-    classRule.format = classFormat;
-    highlightingRules.append(classRule);
-
     HighlightingRule functionRule;
     functionRule.pattern = QRegularExpression("\\b[A-Za-z0-9_]+(?=\\s*\\()");
     functionRule.format = functionFormat;
@@ -4803,6 +5449,7 @@ void CppHighlighter::rebuildHighlightingRules()
     HighlightingRule functionNameRule;
     functionNameRule.pattern = QRegularExpression("\\b(void|int|char|double|float|bool|short|long|unsigned|signed|auto)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()");
     functionNameRule.format = functionNameFormat;
+    functionNameRule.kind = RuleKind::FunctionName;
     highlightingRules.append(functionNameRule);
 
     HighlightingRule preprocessorRule;
@@ -4822,6 +5469,10 @@ void CppHighlighter::rebuildHighlightingRules()
     {
         includeHeaderFormat.setForeground(QColor(255, 140, 0));
     }
+    if (customIncludeHeaderColor.isValid())
+    {
+        includeHeaderFormat.setForeground(customIncludeHeaderColor);
+    }
     includeHeaderRule.format = includeHeaderFormat;
     highlightingRules.append(includeHeaderRule);
 
@@ -4838,6 +5489,7 @@ void CppHighlighter::rebuildHighlightingRules()
     HighlightingRule singleLineCommentRule;
     singleLineCommentRule.pattern = QRegularExpression("//[^\\n]*");
     singleLineCommentRule.format = singleLineCommentFormat;
+    singleLineCommentRule.kind = RuleKind::SingleLineComment;
     highlightingRules.append(singleLineCommentRule);
 
     HighlightingRule numberRule;
@@ -4893,7 +5545,13 @@ void CppHighlighter::rebuildHighlightingRules()
 
 void CppHighlighter::setDarkTheme(bool dark, bool rehighlightDocument)
 {
-    isDarkTheme = dark;
+    setThemeMode(dark ? ThemeMode::Dark : ThemeMode::Light, rehighlightDocument);
+}
+
+void CppHighlighter::setThemeMode(ThemeMode mode, bool rehighlightDocument)
+{
+    m_themeMode = mode;
+    isDarkTheme = mode == ThemeMode::Dark;
     setupColors();
     if (rehighlightDocument)
     {
@@ -4907,8 +5565,6 @@ void CppHighlighter::setupColors()
     {
         keywordFormat.setForeground(QColor(86, 156, 214));
         keywordFormat.setFontWeight(QFont::Bold);
-        classFormat.setForeground(QColor(184, 115, 212));
-        classFormat.setFontWeight(QFont::Bold);
         singleLineCommentFormat.setForeground(QColor(106, 153, 85));
         multiLineCommentFormat.setForeground(QColor(106, 153, 85));
         quotationFormat.setForeground(QColor(206, 145, 120));
@@ -4928,8 +5584,6 @@ void CppHighlighter::setupColors()
     {
         keywordFormat.setForeground(QColor(0, 0, 180));
         keywordFormat.setFontWeight(QFont::Bold);
-        classFormat.setForeground(QColor(128, 0, 128));
-        classFormat.setFontWeight(QFont::Bold);
         singleLineCommentFormat.setForeground(QColor(0, 128, 0));
         multiLineCommentFormat.setForeground(QColor(0, 128, 0));
         quotationFormat.setForeground(QColor(163, 21, 21));
@@ -4945,7 +5599,27 @@ void CppHighlighter::setupColors()
         controlFlowFormat.setForeground(QColor(175, 0, 219));
         controlFlowFormat.setFontWeight(QFont::Normal);
     }
-    rebuildHighlightingRules();
+    const HighlightColorMap customColors = HighlightColorPreferences::overrides(m_themeMode);
+    const auto applyColor = [&customColors](const QString &key, QTextCharFormat &format)
+    {
+        const QColor color = customColors.value(key);
+        if (color.isValid())
+        {
+            format.setForeground(color);
+        }
+    };
+    applyColor(QStringLiteral("keyword"), keywordFormat);
+    applyColor(QStringLiteral("singleLineComment"), singleLineCommentFormat);
+    applyColor(QStringLiteral("multiLineComment"), multiLineCommentFormat);
+    applyColor(QStringLiteral("quotation"), quotationFormat);
+    applyColor(QStringLiteral("function"), functionFormat);
+    applyColor(QStringLiteral("preprocessor"), preprocessorFormat);
+    applyColor(QStringLiteral("number"), numberFormat);
+    applyColor(QStringLiteral("type"), typeFormat);
+    applyColor(QStringLiteral("parenthesis"), parenthesisFormat);
+    applyColor(QStringLiteral("functionName"), functionNameFormat);
+    applyColor(QStringLiteral("controlFlow"), controlFlowFormat);
+    rebuildHighlightingRules(customColors.value(QStringLiteral("includeHeader")));
 }
 
 class StablePlainTextDocumentLayout : public QPlainTextDocumentLayout
@@ -4954,6 +5628,16 @@ public:
     explicit StablePlainTextDocumentLayout(QTextDocument *document)
         : QPlainTextDocumentLayout(document)
     {
+    }
+
+    QRectF blockBoundingRect(const QTextBlock &block) const override
+    {
+        QRectF bounds = QPlainTextDocumentLayout::blockBoundingRect(block);
+        if (block.isValid() && block.isVisible() && bounds.height() > 0.0)
+        {
+            bounds.setHeight(bounds.height() + 1.0);
+        }
+        return bounds;
     }
 
     QSizeF documentSize() const override
@@ -5008,6 +5692,7 @@ class CodeEditor : public QPlainTextEdit
 
 public:
     explicit CodeEditor(QWidget *parent = nullptr);
+    void enableBasicEditingMode(bool enableIndentation);
 
     void lineNumberAreaPaintEvent(QPaintEvent *event);
     int lineNumberAreaWidth();
@@ -5308,6 +5993,8 @@ private:
     };
 
     QWidget *lineNumberArea;
+    bool m_basicEditingMode = false;
+    bool m_basicIndentationEnabled = false;
     bool autoBrackets;
     bool autoQuotes;
     bool autoIndent;
@@ -5316,9 +6003,9 @@ private:
     bool darkTheme;
     ThemeMode themeMode = ThemeMode::Dark;
 
-    bool comp_disableAutoBrackets;
-    bool comp_disableAutoQuotes;
-    bool comp_disableAutoIndent;
+    bool comp_disableAutoBrackets = false;
+    bool comp_disableAutoQuotes = false;
+    bool comp_disableAutoIndent = false;
     QList<QTextEdit::ExtraSelection> lspDiagnosticSelections;
     QList<QTextEdit::ExtraSelection> buildDiagnosticSelections;
     QList<DiagnosticInfo> buildDiagnostics;
@@ -6765,6 +7452,11 @@ void CodeEditor::updateCompletionListStyle()
 
 void CodeEditor::updateMatchHighlights()
 {
+    if (m_basicEditingMode)
+    {
+        return;
+    }
+
     if (m_largeFileLoading || m_largeThemeRehighlighting)
     {
         return;
@@ -7705,12 +8397,12 @@ const QColor baseColor =
 
         if (m_largeDocumentMode)
         {
-            highlighter->setDarkTheme(darkTheme, false);
+            highlighter->setThemeMode(mode, false);
             largeDocumentHighlighter = highlighter;
         }
         else
         {
-            highlighter->setDarkTheme(darkTheme);
+            highlighter->setThemeMode(mode);
         }
     }
 
@@ -7842,7 +8534,7 @@ void CodeEditor::wheelEvent(QWheelEvent *event)
 
             int newSize = currentSize;
             if (angleDelta.y() > 0)
-{
+            {
                 newSize = qMin(currentSize + 1, 72);
             }
             else if (angleDelta.y() < 0)
@@ -7890,9 +8582,28 @@ void CodeEditor::drawBreakpointMarker(QPainter &painter, const QRect &rect, bool
     }
 }
 
+void CodeEditor::enableBasicEditingMode(bool enableIndentation)
+{
+    m_basicEditingMode = true;
+    m_basicIndentationEnabled = enableIndentation;
+    setAutoIndentEnabled(enableIndentation);
+    setShowIndentGuides(enableIndentation);
+    setCodeBeautifyEnabled(false);
+    lineNumberArea->setAttribute(Qt::WA_TransparentForMouseEvents);
+    lineNumberArea->unsetCursor();
+    setCodeFoldingEnabled(false);
+    setCompletionEnabled(false);
+    if (m_miniMap)
+    {
+        m_miniMap->hide();
+    }
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    updateLineNumberAreaWidth(0);
+}
+
 int CodeEditor::lineNumberAreaWidth()
 {
-    int breakpointAreaWidth = 20;
+    const int breakpointAreaWidth = m_basicEditingMode ? 0 : 20;
 
     if (!lineNumbers)
     {
@@ -7913,7 +8624,7 @@ int CodeEditor::lineNumberAreaWidth()
 
 void CodeEditor::updateLineNumberAreaWidth(int)
 {
-    const int miniMapWidth = 18;
+    const int miniMapWidth = m_basicEditingMode ? 0 : 18;
     setViewportMargins(lineNumberAreaWidth(), 0, miniMapWidth, 0);
 
 }
@@ -7966,7 +8677,6 @@ void CodeEditor::ensureDiagnosticHoverPopup()
     diagnosticHoverPopup->setFocusPolicy(Qt::NoFocus);
 
     QVBoxLayout *layout = new QVBoxLayout(diagnosticHoverPopup);
-    // Reserve space for the manually painted shadow around the card.
     layout->setContentsMargins(24, 21, 24, 22);
     layout->setSpacing(7);
 
@@ -7995,10 +8705,6 @@ void CodeEditor::ensureDiagnosticHoverPopup()
     layout->addLayout(headerLayout);
     layout->addWidget(diagnosticHoverMessage);
 
-    // The card paints its own shadow inside the translucent window. This avoids
-    // top-level QGraphicsEffect clipping/visibility differences on Windows.
-
-    // 使用顶层窗口的 windowOpacity 做淡入，并保留一个最终可见状态兜底。
     diagnosticHoverFadeAnimation = new QPropertyAnimation(diagnosticHoverPopup, "windowOpacity", diagnosticHoverPopup);
     diagnosticHoverFadeAnimation->setDuration(175);
     diagnosticHoverFadeAnimation->setEasingCurve(QEasingCurve::OutCubic);
@@ -8061,14 +8767,12 @@ void CodeEditor::scheduleDiagnosticHover(const QList<DiagnosticInfo> &diagnostic
 
     const QString key = diagnosticHoverKey(diagnostics);
 
-    // 已经显示的是同一组诊断时，不因鼠标在同一个标识符内轻微移动而反复闪烁。
     if (diagnosticHoverPopup && diagnosticHoverPopup->isVisible() &&
         key == diagnosticHoverVisibleKey)
     {
         return;
     }
 
-    // 同一诊断的延迟计时已经开始时，也不要因 1~2 像素移动重新计时。
     if (diagnosticHoverTimer->isActive() && key == diagnosticHoverPendingKey)
     {
         Q_UNUSED(globalPos);
@@ -8157,8 +8861,6 @@ void CodeEditor::applyDiagnosticHoverTheme(DiagnosticInfo::Severity severity)
                                    ? QColor(0, 0, 0, 170)
                                    : QColor(45, 50, 60, 105);
 
-    // Draw the card, border and shadow ourselves so the result is independent
-    // of native tooltip/window-manager painting.
     diagnosticHoverPopup->setCardColors(QColor(background),
                                          QColor(border),
                                          QColor(severityColor),
@@ -8190,12 +8892,6 @@ QList<CodeEditor::DiagnosticInfo> CodeEditor::diagnosticsAtViewportPoint(const Q
         return result;
     }
 
-    // QPlainTextEdit::cursorForPosition() gives a QTextCursor, i.e. a position
-    // BETWEEN characters. That is unsuitable as a direct hit-test for a
-    // half-open diagnostic range [startColumn, endColumn): on the right half of
-    // a one-character token it can resolve to endColumn and miss completely.
-    // Use it only to locate the text block, then hit-test the diagnostic's
-    // actual painted x-range.
     QTextCursor nearest = cursorForPosition(viewportPos);
     if (nearest.isNull())
     {
@@ -9072,7 +9768,7 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
     int top = (int)blockBoundingGeometry(block).translated(contentOffset()).top();
     int bottom = top + (int)blockBoundingRect(block).height();
 
-    int breakpointAreaWidth = 20;
+    const int breakpointAreaWidth = m_basicEditingMode ? 0 : 20;
     int lineNumberWidth = lineNumberArea->width() - breakpointAreaWidth;
 
     while (block.isValid() && top <= event->rect().bottom())
@@ -9080,8 +9776,8 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
         if (block.isVisible() && bottom >= event->rect().top())
         {
             int lineNumber = blockNumber + 1;
-            bool isCurrentDebug = (lineNumber == currentDebugLine);
-            bool hasBreakpointHere = breakpointLines.contains(lineNumber);
+            const bool isCurrentDebug = !m_basicEditingMode && lineNumber == currentDebugLine;
+            const bool hasBreakpointHere = !m_basicEditingMode && breakpointLines.contains(lineNumber);
 
             if (isCurrentDebug)
             {
@@ -9562,7 +10258,6 @@ void CodeEditor::handleAutoIndent()
 class CompilerIDE;
 class NewFileDialog;
 class WelcomeDialog;
-class SplashScreen;
 class CodeEditor;
 
 class NewFileDialog : public QDialog
@@ -10483,7 +11178,6 @@ void NewFileDialog::onCancelClicked()
 
 Q_DECLARE_METATYPE(NewFileDialog::FileType)
 
-// AI 辅助生成
 class Debugger : public QObject
 {
     Q_OBJECT
@@ -11827,7 +12521,7 @@ void CodeEditor::setCompleter(CodeCompleter *comp)
 
 void CodeEditor::showCompletion(const QStringList &completions)
 {
-    if (completions.isEmpty() || !completionEnabled || !completionPopup || !completionList)
+    if (competitionMode || completions.isEmpty() || !completionEnabled || !completionPopup || !completionList)
     {
         hideCompletion();
         return;
@@ -11944,6 +12638,18 @@ QString CodeEditor::getWordUnderCursor() const
 
 void CodeEditor::keyPressEvent(QKeyEvent *event)
 {
+    if (m_basicEditingMode)
+    {
+        const int key = event->key();
+        const bool indentationKey = key == Qt::Key_Tab || key == Qt::Key_Backtab ||
+                                    key == Qt::Key_Return || key == Qt::Key_Enter;
+        if (!m_basicIndentationEnabled || !indentationKey)
+        {
+            QPlainTextEdit::keyPressEvent(event);
+            return;
+        }
+    }
+
     hideDiagnosticHoverPopup();
 
     if (completionPopup && completionPopup->isVisible() && completionList &&
@@ -12728,7 +13434,7 @@ else if (lineText[i] == ')')
 
     if (event->key() == Qt::Key_Space && (event->modifiers() & Qt::ControlModifier))
     {
-        if (completionEnabled && completer && !isPositionInCommentOrString())
+        if (!competitionMode && completionEnabled && completer && !isPositionInCommentOrString())
         {
             QString word = getWordUnderCursor();
             completionPrefix = word;
@@ -14589,7 +15295,2088 @@ void IntegratedTerminal::applyThemeToWebView()
 }
 
 // 代码片段
-class SnippetManager : public QDockWidget
+namespace
+{
+constexpr int SnippetIdRole = Qt::UserRole + 1;
+constexpr int SnippetCategoryRole = Qt::UserRole + 2;
+
+QString snippetNormalizedCategory(const QString &category)
+{
+    const QString trimmedCategory = category.trimmed();
+    if (trimmedCategory.isEmpty())
+    {
+        return QStringLiteral("General");
+    }
+    return trimmedCategory;
+}
+
+QString snippetNewId()
+{
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+QJsonObject snippetEyeCareOverrides()
+{
+    QJsonObject light;
+    light.insert(QStringLiteral("accentDefault"), QStringLiteral("#6F8F5B"));
+    light.insert(QStringLiteral("accentSecondary"), QStringLiteral("#7F9E68"));
+    light.insert(QStringLiteral("accentTertiary"), QStringLiteral("#8FAF78"));
+    light.insert(QStringLiteral("accentDisabled"), QStringLiteral("#B9C9A8"));
+    light.insert(QStringLiteral("textOnAccent"), QStringLiteral("#FFFFFF"));
+    light.insert(QStringLiteral("textAccentPrimary"), QStringLiteral("#5E7D4C"));
+    light.insert(QStringLiteral("bgCanvas"), QStringLiteral("#FDF6E3"));
+    light.insert(QStringLiteral("bgLayer"), QStringLiteral("#FDF6E3"));
+    light.insert(QStringLiteral("bgLayerAlt"), QStringLiteral("#F8EFCF"));
+    light.insert(QStringLiteral("bgSolid"), QStringLiteral("#FDF6E3"));
+    light.insert(QStringLiteral("textPrimary"), QStringLiteral("#3B3A32"));
+    light.insert(QStringLiteral("textSecondary"), QStringLiteral("#6B6658"));
+    light.insert(QStringLiteral("textTertiary"), QStringLiteral("#8A8169"));
+    light.insert(QStringLiteral("textDisabled"), QStringLiteral("#B5AA8F"));
+    light.insert(QStringLiteral("controlDefault"), QStringLiteral("#F8EFCF"));
+    light.insert(QStringLiteral("controlSecondary"), QStringLiteral("#F3E8C8"));
+    light.insert(QStringLiteral("controlTertiary"), QStringLiteral("#EDE2C3"));
+    light.insert(QStringLiteral("controlDisabled"), QStringLiteral("#E8DDBB"));
+    light.insert(QStringLiteral("subtleSecondary"), QStringLiteral("#EDE2C3"));
+    light.insert(QStringLiteral("subtleTertiary"), QStringLiteral("#E5D9B7"));
+    light.insert(QStringLiteral("strokeDefault"), QStringLiteral("#D7C9A2"));
+    light.insert(QStringLiteral("strokeSecondary"), QStringLiteral("#C7B98E"));
+    light.insert(QStringLiteral("strokeStrong"), QStringLiteral("#A9986B"));
+    light.insert(QStringLiteral("strokeCard"), QStringLiteral("#D7C9A2"));
+    light.insert(QStringLiteral("strokeDivider"), QStringLiteral("#E7D9AE"));
+    light.insert(QStringLiteral("strokeSurface"), QStringLiteral("#D7C9A2"));
+    light.insert(QStringLiteral("strokeFocusOuter"), QStringLiteral("#6F8F5B"));
+    light.insert(QStringLiteral("strokeFocusInner"), QStringLiteral("#FDF6E3"));
+    light.insert(QStringLiteral("systemCritical"), QStringLiteral("#A23B32"));
+    light.insert(QStringLiteral("systemCriticalBg"), QStringLiteral("#F7E2DE"));
+    light.insert(QStringLiteral("systemCaution"), QStringLiteral("#9A6518"));
+    light.insert(QStringLiteral("systemCautionBg"), QStringLiteral("#F7EDD8"));
+    light.insert(QStringLiteral("systemInfo"), QStringLiteral("#4C6F8F"));
+    light.insert(QStringLiteral("systemInfoBg"), QStringLiteral("#E5EEF5"));
+    light.insert(QStringLiteral("systemSuccess"), QStringLiteral("#477A3D"));
+    light.insert(QStringLiteral("systemSuccessBg"), QStringLiteral("#E5F0E1"));
+    light.insert(QStringLiteral("bgLayerOverlay"), QStringLiteral("#FDF6E3"));
+
+    QJsonObject overrides;
+    overrides.insert(QStringLiteral("light"), light);
+    return overrides;
+}
+
+void applySnippetThemeOverrides(QWidget *root, ThemeMode mode)
+{
+    if (!root)
+    {
+        return;
+    }
+
+    const QJsonObject overrides = mode == ThemeMode::EyeCare ? snippetEyeCareOverrides() : QJsonObject();
+    QList<QWidget *> widgets = root->findChildren<QWidget *>();
+    widgets.prepend(root);
+    for (QWidget *widget : widgets)
+    {
+        auto *element = dynamic_cast<fluent::FluentElement *>(widget);
+        if (!element)
+        {
+            continue;
+        }
+        if (mode == ThemeMode::EyeCare)
+        {
+            element->setThemeOverrides(overrides);
+        }
+        else
+        {
+            element->clearThemeOverrides();
+        }
+        if (dynamic_cast<fluent::basicinput::ComboBox *>(widget))
+        {
+            widget->setProperty("compilerIdeFluentThemeMode", static_cast<int>(mode));
+        }
+    }
+}
+
+QAbstractItemView *findFluentComboPopupView(fluent::basicinput::ComboBox *comboBox)
+{
+    if (!comboBox)
+    {
+        return nullptr;
+    }
+
+    const QString viewName = QStringLiteral("ComboBoxPopupListView");
+    const auto localViews = comboBox->findChildren<QAbstractItemView *>(viewName);
+    for (QAbstractItemView *view : localViews)
+    {
+        if (view->model() == comboBox->model())
+        {
+            return view;
+        }
+    }
+
+    QWidget *owner = comboBox->window();
+    if (owner)
+    {
+        const auto views = owner->findChildren<QAbstractItemView *>(viewName);
+        for (QAbstractItemView *view : views)
+        {
+            if (view->model() == comboBox->model())
+            {
+                return view;
+            }
+        }
+    }
+    for (QWidget *topLevel : QApplication::topLevelWidgets())
+    {
+        const auto views = topLevel->findChildren<QAbstractItemView *>(viewName);
+        for (QAbstractItemView *view : views)
+        {
+            if (view->model() == comboBox->model())
+            {
+                return view;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void applyFluentComboPopupTheme(fluent::basicinput::ComboBox *comboBox, QAbstractItemView *popupView)
+{
+    if (!comboBox || !popupView)
+    {
+        return;
+    }
+
+    const ThemeMode mode = static_cast<ThemeMode>(comboBox->property("compilerIdeFluentThemeMode").toInt());
+    QWidget *popup = popupView;
+    for (QWidget *parent = popupView->parentWidget(); parent && parent != comboBox; parent = parent->parentWidget())
+    {
+        if (parent->objectName() == QStringLiteral("ComboBoxPopup"))
+        {
+            popup = parent;
+            break;
+        }
+    }
+    applySnippetThemeOverrides(popup, mode);
+    if (popupView->viewport())
+    {
+        popupView->viewport()->update();
+    }
+    popup->update();
+}
+
+void updateFluentSearchClearIcon(fluent::textfields::LineEdit *searchEdit);
+
+class IDEClearIconFilter final : public QObject
+{
+public:
+    explicit IDEClearIconFilter(fluent::textfields::LineEdit *edit)
+        : QObject(edit), m_edit(edit)
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::Show || event->type() == QEvent::DevicePixelRatioChange ||
+            event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+        {
+            QTimer::singleShot(0, m_edit, [edit = m_edit]()
+                               {
+                                   updateFluentSearchClearIcon(edit);
+                               });
+        }
+        return QObject::eventFilter(object, event);
+    }
+
+private:
+    fluent::textfields::LineEdit *m_edit;
+};
+
+void updateFluentSearchClearIcon(fluent::textfields::LineEdit *searchEdit)
+{
+    if (!searchEdit)
+    {
+        return;
+    }
+
+    auto *clearButton = searchEdit->findChild<fluent::basicinput::Button *>(
+        QStringLiteral("fluentLineEditClearButton"));
+    if (!clearButton)
+    {
+        return;
+    }
+
+    if (!clearButton->property("ideClearIconFilter").toBool())
+    {
+        clearButton->installEventFilter(new IDEClearIconFilter(searchEdit));
+        clearButton->setProperty("ideClearIconFilter", true);
+    }
+    QColor iconColor = searchEdit->themeColorsRef().textSecondary;
+    iconColor.setAlpha(255);
+    const int extent = 12;
+    const qreal ratio = searchEdit->devicePixelRatioF();
+    QPixmap pixmap(QSize(qRound(extent * ratio), qRound(extent * ratio)));
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(iconColor, 1.4);
+    pen.setCapStyle(Qt::RoundCap);
+    painter.setPen(pen);
+    const qreal inset = 2.0;
+    painter.drawLine(QPointF(inset, inset), QPointF(extent - inset, extent - inset));
+    painter.drawLine(QPointF(extent - inset, inset), QPointF(inset, extent - inset));
+    painter.end();
+
+    clearButton->setIconGlyph(QString());
+    clearButton->setFluentLayout(fluent::basicinput::Button::IconOnly);
+    clearButton->setIconSize(QSize(extent, extent));
+    clearButton->setIcon(QIcon(pixmap));
+}
+}
+
+class IDEFluentClearButtonWatcher final : public QObject
+{
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::Show)
+        {
+            auto *widget = qobject_cast<QWidget *>(object);
+            if (widget && widget->objectName() == QStringLiteral("fluentLineEditClearButton"))
+            {
+                for (QWidget *parent = widget->parentWidget(); parent; parent = parent->parentWidget())
+                {
+                    if (auto *edit = dynamic_cast<fluent::textfields::LineEdit *>(parent))
+                    {
+                        QTimer::singleShot(0, edit, [edit]()
+                        {
+                            updateFluentSearchClearIcon(edit);
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        return QObject::eventFilter(object, event);
+    }
+};
+
+enum TaskManagerRole
+{
+    TaskProcessIdRole = Qt::UserRole + 101,
+    TaskWindowTextRole,
+    TaskMetaTextRole,
+    TaskStatusTextRole,
+    TaskMemoryBytesRole,
+    TaskStartTimeRole,
+    TaskNameSortRole,
+    TaskToolTipRole
+};
+
+class TaskManagerComboBoxItemDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit TaskManagerComboBoxItemDelegate(fluent::basicinput::ComboBox *comboBox, QObject *parent = nullptr)
+        : QStyledItemDelegate(parent),
+          m_comboBox(comboBox)
+    {
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        if (!painter || !index.isValid() || !m_comboBox)
+        {
+            return;
+        }
+
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+        const fluent::FluentElement::Colors &colors = m_comboBox->themeColorsRef();
+        const bool enabled = (option.state & QStyle::State_Enabled) != 0;
+        const bool selected = (option.state & QStyle::State_Selected) != 0;
+        const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+        const bool pressed = hovered && ((option.state & QStyle::State_Sunken) != 0);
+
+        QColor background = Qt::transparent;
+        if (pressed)
+        {
+            background = colors.subtleTertiary;
+        }
+        else if (selected || hovered)
+        {
+            background = colors.subtleSecondary;
+        }
+
+        const QRectF rowRect = QRectF(option.rect).adjusted(4.0, 1.0, -4.0, -1.0);
+        if (background.alpha() > 0)
+        {
+            QPainterPath backgroundPath;
+            backgroundPath.addRoundedRect(rowRect, 4.0, 4.0);
+            painter->fillPath(backgroundPath, background);
+        }
+
+        const qreal markerWidth = 22.0;
+        const qreal textLeft = rowRect.left() + 10.0;
+        const qreal textWidth = qMax<qreal>(0.0, rowRect.right() - textLeft - markerWidth);
+        const QFontMetricsF metrics(option.font);
+        painter->setFont(option.font);
+        painter->setPen(enabled ? colors.textPrimary : colors.textDisabled);
+        painter->drawText(QRectF(textLeft, rowRect.top(), textWidth, rowRect.height()),
+                          Qt::AlignLeft | Qt::AlignVCenter,
+                          metrics.elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, qRound(textWidth)));
+
+        if (index.row() == m_comboBox->currentIndex())
+        {
+            const QPointF center(rowRect.right() - 12.0, rowRect.center().y());
+            QPainterPath checkPath;
+            checkPath.moveTo(center.x() - 4.5, center.y() + 0.5);
+            checkPath.lineTo(center.x() - 1.0, center.y() + 3.5);
+            checkPath.lineTo(center.x() + 5.0, center.y() - 3.5);
+            QPen checkPen(enabled ? colors.accentDefault : colors.textDisabled, 1.8);
+            checkPen.setCapStyle(Qt::RoundCap);
+            checkPen.setJoinStyle(Qt::RoundJoin);
+            painter->setPen(checkPen);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(checkPath);
+        }
+
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        Q_UNUSED(index)
+        const QFontMetricsF metrics(option.font);
+        return QSize(0, qMax(34, qRound(metrics.height()) + 16));
+    }
+
+private:
+    fluent::basicinput::ComboBox *m_comboBox;
+};
+
+class IDEComboPopupFilter final : public QObject
+{
+public:
+    explicit IDEComboPopupFilter(fluent::basicinput::ComboBox *combo)
+        : QObject(combo), m_combo(combo)
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Hide)
+        {
+            QTimer::singleShot(0, this, [this]()
+            {
+                if (m_combo)
+                {
+                    QAbstractItemView *view = findFluentComboPopupView(m_combo);
+                    if (!view || !view->isVisible())
+                    {
+                        m_combo->setPressProgress(0.0);
+                        if (!m_combo->isEditable())
+                        {
+                            m_combo->clearFocus();
+                        }
+                        m_combo->update();
+                    }
+                }
+            });
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QPointer<fluent::basicinput::ComboBox> m_combo;
+};
+
+static void watchIDEComboPopup(fluent::basicinput::ComboBox *combo, QAbstractItemView *view)
+{
+    if (view && !view->property("idePopupCloseWatcher").toBool())
+    {
+        view->installEventFilter(new IDEComboPopupFilter(combo));
+        view->setProperty("idePopupCloseWatcher", true);
+    }
+}
+
+class TaskManagerComboBox final : public fluent::basicinput::ComboBox
+{
+    Q_OBJECT
+
+public:
+    explicit TaskManagerComboBox(QWidget *parent = nullptr)
+        : fluent::basicinput::ComboBox(parent)
+    {
+        setChevronGlyph(QString());
+    }
+
+    void showPopup() override
+    {
+        fluent::basicinput::ComboBox::showPopup();
+
+        QAbstractItemView *popupView = findFluentComboPopupView(this);
+        applyFluentComboPopupTheme(this, popupView);
+        watchIDEComboPopup(this, popupView);
+        if (popupView && !popupView->property("taskManagerItemDelegate").toBool())
+        {
+            popupView->setItemDelegate(new TaskManagerComboBoxItemDelegate(this, popupView));
+            popupView->setProperty("taskManagerItemDelegate", true);
+        }
+    }
+
+    void hidePopup() override
+    {
+        fluent::basicinput::ComboBox::hidePopup();
+        setPressProgress(0.0);
+        if (!isEditable())
+        {
+            clearFocus();
+        }
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        fluent::basicinput::ComboBox::paintEvent(event);
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const fluent::FluentElement::Colors &colors = themeColorsRef();
+        QColor arrowColor = isEnabled() ? colors.textSecondary : colors.textDisabled;
+        if (isEnabled())
+        {
+            arrowColor.setAlpha(255);
+        }
+        QPen arrowPen(arrowColor, 1.6);
+        arrowPen.setCapStyle(Qt::RoundCap);
+        arrowPen.setJoinStyle(Qt::RoundJoin);
+        painter.setPen(arrowPen);
+        painter.setBrush(Qt::NoBrush);
+
+        const qreal centerX = layoutDirection() == Qt::RightToLeft ? 19.0 : width() - 19.0;
+        const qreal centerY = height() / 2.0;
+        QPainterPath arrowPath;
+        arrowPath.moveTo(centerX - 4.5, centerY - 2.0);
+        arrowPath.lineTo(centerX, centerY + 2.0);
+        arrowPath.lineTo(centerX + 4.5, centerY - 2.0);
+        painter.drawPath(arrowPath);
+    }
+};
+
+class TaskManagerEmptyIcon final : public QWidget, public fluent::FluentElement
+{
+public:
+    explicit TaskManagerEmptyIcon(QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setFixedSize(56, 56);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+
+    void setDarkAppearance(bool dark)
+    {
+        m_dark = dark;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        Q_UNUSED(event)
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const fluent::FluentElement::Colors &colors = themeColorsRef();
+        const QPointF center = QRectF(rect()).center();
+
+        const qreal screenWidth = 44.0;
+        const qreal screenHeight = 30.0;
+        const QRectF screenRect(center.x() - screenWidth / 2.0,
+                                center.y() - screenHeight / 2.0 - 4.0,
+                                screenWidth, screenHeight);
+
+        QColor outlineColor = colors.textTertiary;
+        QColor screenColor = colors.bgLayer;
+        if (m_dark)
+        {
+            outlineColor.setAlpha(255);
+            screenColor.setAlpha(255);
+        }
+        QPen outline(outlineColor, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(outline);
+        painter.setBrush(screenColor);
+        painter.drawRoundedRect(screenRect, 6.0, 6.0);
+
+        painter.setBrush(Qt::NoBrush);
+        const qreal standTop = screenRect.bottom() + 1.0;
+        painter.drawLine(QPointF(center.x(), standTop), QPointF(center.x(), standTop + 5.0));
+        painter.drawLine(QPointF(center.x() - 8.0, standTop + 5.0),
+                         QPointF(center.x() + 8.0, standTop + 5.0));
+    }
+
+    void onThemeUpdated() override
+    {
+        update();
+    }
+
+private:
+    bool m_dark = true;
+};
+
+class TaskManagerItemDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit TaskManagerItemDelegate(fluent::collections::ListView *view, QObject *parent = nullptr)
+        : QStyledItemDelegate(parent),
+          m_view(view)
+    {
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        if (!painter || !index.isValid() || !m_view)
+        {
+            return;
+        }
+
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+        const fluent::FluentElement::Colors &colors = m_view->themeColorsRef();
+        const bool selected = (option.state & QStyle::State_Selected) != 0;
+        const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+        const bool pressed = hovered && ((option.state & QStyle::State_Sunken) != 0);
+
+        QColor background = Qt::transparent;
+        if (pressed)
+        {
+            background = colors.subtleTertiary;
+        }
+        else if (selected || hovered)
+        {
+            background = colors.subtleSecondary;
+        }
+
+        const int radius = m_view->themeRadius().control;
+        const QRectF rowRect = QRectF(option.rect).adjusted(2.0, 1.0, -2.0, -1.0);
+        if (background.alpha() > 0)
+        {
+            QPainterPath backgroundPath;
+            backgroundPath.addRoundedRect(rowRect, radius, radius);
+            painter->fillPath(backgroundPath, background);
+        }
+
+        const qreal left = rowRect.left() + 10.0;
+        const qreal right = rowRect.right() - 10.0;
+        const QSize iconExtent(24, 24);
+        const QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+        qreal textLeft = left;
+        if (!icon.isNull())
+        {
+            const qreal dpr = painter->device() ? qMax<qreal>(1.0, painter->device()->devicePixelRatioF()) : 1.0;
+            const QPixmap iconPixmap = icon.pixmap(iconExtent, dpr);
+            const QRectF iconRect(left, rowRect.center().y() - iconExtent.height() / 2.0,
+                                  iconExtent.width(), iconExtent.height());
+            painter->drawPixmap(iconRect, iconPixmap, QRectF(iconPixmap.rect()));
+            textLeft = iconRect.right() + 10.0;
+        }
+
+        const QFont titleFont = m_view->themeFont(Typography::FontRole::BodyStrong).toQFont();
+        const QFont captionFont = m_view->themeFont(Typography::FontRole::Caption).toQFont();
+        const QFontMetricsF titleMetrics(titleFont);
+        const QFontMetricsF captionMetrics(captionFont);
+
+        const qreal titleTop = rowRect.top() + 8.0;
+        const qreal titleHeight = 20.0;
+        const qreal captionHeight = 16.0;
+
+        const QString statusText = index.data(TaskStatusTextRole).toString();
+        const qreal statusTextWidth = captionMetrics.horizontalAdvance(statusText);
+        const qreal statusWidth = statusTextWidth + 14.0;
+        const qreal titleWidth = qMax<qreal>(0.0, right - textLeft - statusWidth - 8.0);
+
+        painter->setFont(titleFont);
+        painter->setPen(colors.textPrimary);
+        const QString title = index.data(Qt::DisplayRole).toString();
+        painter->drawText(QRectF(textLeft, titleTop, titleWidth, titleHeight),
+                          Qt::AlignLeft | Qt::AlignVCenter,
+                          titleMetrics.elidedText(title, Qt::ElideRight, qRound(titleWidth)));
+
+        if (!statusText.isEmpty())
+        {
+            const qreal statusLeft = right - statusWidth;
+            const qreal statusCenterY = titleTop + titleHeight / 2.0;
+            painter->setFont(captionFont);
+            painter->setPen(colors.systemSuccess);
+            painter->drawText(QRectF(statusLeft + 8.0, titleTop, statusTextWidth + 2.0, titleHeight),
+                              Qt::AlignRight | Qt::AlignVCenter,
+                              captionMetrics.elidedText(statusText, Qt::ElideRight, qRound(statusTextWidth + 2.0)));
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(colors.systemSuccess);
+            painter->drawEllipse(QPointF(statusLeft + 1.5, statusCenterY), 2.4, 2.4);
+        }
+
+        const qreal windowTop = titleTop + titleHeight + 1.0;
+        const qreal windowWidth = qMax<qreal>(0.0, right - textLeft);
+        painter->setFont(captionFont);
+        painter->setPen(colors.textSecondary);
+        const QString windowText = index.data(TaskWindowTextRole).toString();
+        painter->drawText(QRectF(textLeft, windowTop, windowWidth, captionHeight),
+                          Qt::AlignLeft | Qt::AlignVCenter,
+                          captionMetrics.elidedText(windowText, Qt::ElideRight, qRound(windowWidth)));
+
+        const qreal metaTop = windowTop + captionHeight + 1.0;
+        painter->setPen(colors.textTertiary);
+        const QString metaText = index.data(TaskMetaTextRole).toString();
+        painter->drawText(QRectF(textLeft, metaTop, windowWidth, captionHeight),
+                          Qt::AlignLeft | Qt::AlignVCenter,
+                          captionMetrics.elidedText(metaText, Qt::ElideRight, qRound(windowWidth)));
+
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        Q_UNUSED(option)
+        Q_UNUSED(index)
+        return QSize(0, 70);
+    }
+
+private:
+    fluent::collections::ListView *m_view;
+};
+
+class TaskManagerFilterProxyModel final : public QSortFilterProxyModel
+{
+public:
+    explicit TaskManagerFilterProxyModel(QObject *parent = nullptr)
+        : QSortFilterProxyModel(parent)
+    {
+        setDynamicSortFilter(true);
+    }
+
+    void setSearchText(const QString &text)
+    {
+        const QString trimmed = text.trimmed();
+        if (m_searchText == trimmed)
+        {
+            return;
+        }
+        m_searchText = trimmed;
+        invalidateFilter();
+    }
+
+    QString searchText() const
+    {
+        return m_searchText;
+    }
+
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override
+    {
+        if (m_searchText.isEmpty())
+        {
+            return true;
+        }
+
+        const QAbstractItemModel *model = sourceModel();
+        if (!model)
+        {
+            return true;
+        }
+
+        const QModelIndex index = model->index(sourceRow, 0, sourceParent);
+        const QStringList values = {
+            index.data(Qt::DisplayRole).toString(),
+            index.data(TaskWindowTextRole).toString(),
+            index.data(TaskMetaTextRole).toString(),
+            index.data(TaskStatusTextRole).toString(),
+            index.data(TaskToolTipRole).toString()};
+        for (const QString &value : values)
+        {
+            if (value.contains(m_searchText, Qt::CaseInsensitive))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override
+    {
+        const int role = sortRole();
+        if (role == TaskNameSortRole)
+        {
+            return QString::localeAwareCompare(left.data(role).toString(), right.data(role).toString()) < 0;
+        }
+        if (role == TaskMemoryBytesRole || role == TaskStartTimeRole)
+        {
+            return left.data(role).toLongLong() < right.data(role).toLongLong();
+        }
+        return QSortFilterProxyModel::lessThan(left, right);
+    }
+
+private:
+    QString m_searchText;
+};
+
+class TaskManagerListView final : public fluent::collections::ListView
+{
+public:
+    explicit TaskManagerListView(QWidget *parent = nullptr)
+        : fluent::collections::ListView(parent)
+    {
+    }
+
+protected:
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        const QModelIndex index = indexAt(event->position().toPoint());
+        if (index.isValid())
+        {
+            setCurrentIndex(index);
+            if (selectionModel())
+            {
+                selectionModel()->select(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            }
+            emit doubleClicked(index);
+            event->accept();
+            return;
+        }
+        fluent::collections::ListView::mouseDoubleClickEvent(event);
+    }
+};
+
+class TaskManagerPanel final : public QWidget, public fluent::FluentElement
+{
+    Q_OBJECT
+
+public:
+    struct TaskEntry
+    {
+        quint64 processId = 0;
+        QIcon icon;
+        QString programName;
+        QString programPath;
+        QString windowText;
+        int processCount = 0;
+        quint64 memoryBytes = 0;
+        QString memoryText;
+        QString startTimeText;
+        QString statusText;
+        qint64 startTimeMs = 0;
+        QString toolTip;
+    };
+
+    struct TaskDetails
+    {
+        QIcon icon;
+        QString programName;
+        QString programPath;
+        QString rootProcessIdText;
+        QString startTimeText;
+        QString runningTimeText;
+        QString launchModeText;
+        QString processCountText;
+        QString threadCountText;
+        QString memoryText;
+        QString windowCountText;
+        QString processText;
+        QString windowText;
+    };
+
+    explicit TaskManagerPanel(QWidget *parent = nullptr);
+    void setThemeMode(ThemeMode mode);
+    void setTasks(const QList<TaskEntry> &tasks);
+    void setMetrics(int taskCount, int windowCount, int processCount, const QString &memoryText);
+    QString searchText() const;
+    void setSearchText(const QString &text);
+    void applyFilter();
+    quint64 selectedProcessId() const;
+    bool hasSelection() const;
+    void clearSelection();
+    int visibleTaskCount() const;
+    int totalTaskCount() const;
+    void showTaskDetails(const TaskDetails &details);
+    bool confirmEndTask(const QString &programName);
+
+signals:
+    void refreshRequested();
+    void detailsRequested();
+    void endTaskRequested();
+    void selectionChanged();
+    void searchChanged(const QString &text);
+    void sortChanged();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void onThemeUpdated() override;
+
+private:
+    void buildUi();
+    void applyPanelTheme();
+    void refreshFluentTree();
+    void updateSearchClearIcon();
+    void updateContentState();
+    void updateActionState();
+    void updateModel(const QList<TaskEntry> &tasks);
+    void updateRowData(QStandardItem *item, const TaskEntry &task);
+    QModelIndex indexForProcessId(quint64 processId) const;
+
+    ThemeMode m_themeMode = ThemeMode::Dark;
+    bool m_applyingTheme = false;
+    QColor m_backgroundColor;
+    QList<quint64> m_processIds;
+
+    fluent::textfields::Label *m_titleLabel = nullptr;
+    fluent::textfields::Label *m_subtitleLabel = nullptr;
+    fluent::status_info::InfoBadge *m_liveBadge = nullptr;
+    fluent::textfields::Label *m_liveLabel = nullptr;
+    QList<fluent::textfields::Label *> m_metricValueLabels;
+    fluent::textfields::LineEdit *m_searchEdit = nullptr;
+    TaskManagerComboBox *m_sortCombo = nullptr;
+    fluent::basicinput::Button *m_refreshButton = nullptr;
+    QStackedWidget *m_contentStack = nullptr;
+    TaskManagerListView *m_listView = nullptr;
+    fluent::layout::Card *m_emptyPage = nullptr;
+    TaskManagerEmptyIcon *m_emptyIcon = nullptr;
+    fluent::textfields::Label *m_emptyTitleLabel = nullptr;
+    fluent::basicinput::Button *m_detailsButton = nullptr;
+    fluent::basicinput::Button *m_endButton = nullptr;
+    QStandardItemModel *m_model = nullptr;
+    TaskManagerFilterProxyModel *m_proxy = nullptr;
+    TaskManagerItemDelegate *m_delegate = nullptr;
+};
+
+TaskManagerPanel::TaskManagerPanel(QWidget *parent)
+    : QWidget(parent)
+{
+    setObjectName(QStringLiteral("TaskManagerRoot"));
+    setAccessibleName(tr("任务管理器"));
+    setAutoFillBackground(true);
+    buildUi();
+    applyPanelTheme();
+}
+
+void TaskManagerPanel::buildUi()
+{
+    QVBoxLayout *rootLayout = new QVBoxLayout(this);
+    rootLayout->setContentsMargins(18, 16, 18, 16);
+    rootLayout->setSpacing(12);
+
+    QHBoxLayout *headerLayout = new QHBoxLayout;
+    headerLayout->setContentsMargins(2, 0, 2, 0);
+    headerLayout->setSpacing(10);
+
+    QVBoxLayout *titleLayout = new QVBoxLayout;
+    titleLayout->setContentsMargins(0, 0, 0, 0);
+    titleLayout->setSpacing(2);
+
+    m_titleLabel = new fluent::textfields::Label(tr("进程"), this);
+    m_titleLabel->setFluentTypography(Typography::FontRole::BodyLargeStrong);
+    m_titleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+
+    m_subtitleLabel = new fluent::textfields::Label(tr("仅显示由 Compiler IDE 启动的任务"), this);
+    m_subtitleLabel->setFluentTypography(Typography::FontRole::Caption);
+    m_subtitleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+    m_subtitleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+    titleLayout->addWidget(m_titleLabel);
+    titleLayout->addWidget(m_subtitleLabel);
+    headerLayout->addLayout(titleLayout, 1);
+
+    QHBoxLayout *liveLayout = new QHBoxLayout;
+    liveLayout->setContentsMargins(0, 2, 0, 0);
+    liveLayout->setSpacing(6);
+
+    m_liveBadge = new fluent::status_info::InfoBadge(this);
+    m_liveBadge->setDisplayMode(fluent::status_info::InfoBadge::InfoBadgeDisplayMode::Dot);
+    m_liveBadge->setStatus(fluent::status_info::InfoBadge::InfoBadgeStatus::Success);
+    m_liveBadge->setBeaconDiameter(6);
+
+    m_liveLabel = new fluent::textfields::Label(tr("实时"), this);
+    m_liveLabel->setFluentTypography(Typography::FontRole::Caption);
+    m_liveLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+
+    liveLayout->addWidget(m_liveBadge, 0, Qt::AlignVCenter);
+    liveLayout->addWidget(m_liveLabel, 0, Qt::AlignVCenter);
+    headerLayout->addLayout(liveLayout, 0);
+    headerLayout->setAlignment(liveLayout, Qt::AlignTop);
+    rootLayout->addLayout(headerLayout);
+
+    QGridLayout *metricsLayout = new QGridLayout;
+    metricsLayout->setContentsMargins(0, 0, 0, 0);
+    metricsLayout->setHorizontalSpacing(8);
+    metricsLayout->setVerticalSpacing(8);
+
+    const QStringList metricCaptions = {tr("应用"), tr("活动窗口"), tr("进程"), tr("内存")};
+    for (int index = 0; index < metricCaptions.size(); ++index)
+    {
+        fluent::layout::Card *card = new fluent::layout::Card(this);
+        card->setAppearance(fluent::layout::Card::Layer);
+        card->setBorderVisible(true);
+        card->setMinimumHeight(64);
+
+        QVBoxLayout *cardLayout = new QVBoxLayout(card);
+        cardLayout->setContentsMargins(12, 10, 12, 10);
+        cardLayout->setSpacing(2);
+
+        fluent::textfields::Label *captionLabel = new fluent::textfields::Label(metricCaptions.at(index), card);
+        captionLabel->setFluentTypography(Typography::FontRole::Caption);
+        captionLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+
+        fluent::textfields::Label *valueLabel = new fluent::textfields::Label(QStringLiteral("0"), card);
+        valueLabel->setFluentTypography(Typography::FontRole::BodyLargeStrong);
+        valueLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+        valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_metricValueLabels.append(valueLabel);
+
+        cardLayout->addWidget(captionLabel);
+        cardLayout->addWidget(valueLabel);
+        cardLayout->addStretch();
+
+        metricsLayout->addWidget(card, index / 2, index % 2);
+    }
+    metricsLayout->setColumnStretch(0, 1);
+    metricsLayout->setColumnStretch(1, 1);
+    rootLayout->addLayout(metricsLayout);
+
+    QHBoxLayout *filterLayout = new QHBoxLayout;
+    filterLayout->setContentsMargins(0, 0, 0, 0);
+    filterLayout->setSpacing(8);
+
+    m_searchEdit = new fluent::textfields::LineEdit(this);
+    m_searchEdit->setPlaceholderText(tr("搜索名称、PID 或窗口标题"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setMinimumWidth(120);
+    m_searchEdit->setAccessibleName(tr("搜索任务"));
+    filterLayout->addWidget(m_searchEdit, 1);
+    updateSearchClearIcon();
+
+    m_sortCombo = new TaskManagerComboBox(this);
+    m_sortCombo->addItem(tr("启动时间"));
+    m_sortCombo->addItem(tr("内存"));
+    m_sortCombo->addItem(tr("名称"));
+    m_sortCombo->setToolTip(tr("排序方式"));
+    m_sortCombo->setAccessibleName(tr("排序方式"));
+    m_sortCombo->setMinimumWidth(104);
+    m_sortCombo->setMaximumWidth(116);
+    filterLayout->addWidget(m_sortCombo, 0);
+
+    m_refreshButton = new fluent::basicinput::Button(tr("刷新"), this);
+    m_refreshButton->setFluentStyle(fluent::basicinput::Button::Standard);
+    m_refreshButton->setToolTip(tr("立即刷新任务列表"));
+    m_refreshButton->setAccessibleName(tr("刷新任务列表"));
+    m_refreshButton->setMinimumWidth(64);
+    filterLayout->addWidget(m_refreshButton, 0);
+    rootLayout->addLayout(filterLayout);
+
+    m_contentStack = new QStackedWidget(this);
+    m_contentStack->setObjectName(QStringLiteral("TaskManagerContentStack"));
+
+    m_model = new QStandardItemModel(this);
+    m_proxy = new TaskManagerFilterProxyModel(this);
+    m_proxy->setSourceModel(m_model);
+    m_proxy->setSortRole(TaskStartTimeRole);
+    m_proxy->sort(0, Qt::AscendingOrder);
+
+    m_listView = new TaskManagerListView(this);
+    m_listView->setObjectName(QStringLiteral("TaskManagerList"));
+    m_listView->setAccessibleName(tr("任务列表"));
+    m_listView->setModel(m_proxy);
+    m_listView->setSelectionMode(fluent::collections::ListView::SelectionMode::Single);
+    m_listView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_listView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_listView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_listView->setWordWrap(false);
+    m_listView->setSpacing(0);
+    m_listView->setUniformItemSizes(true);
+    m_listView->setBorderVisible(true);
+    m_listView->setBackgroundVisible(true);
+    m_delegate = new TaskManagerItemDelegate(m_listView, this);
+    m_listView->setItemDelegate(m_delegate);
+
+    m_emptyPage = new fluent::layout::Card(this);
+    m_emptyPage->setAppearance(fluent::layout::Card::Layer);
+    m_emptyPage->setBorderVisible(true);
+    QVBoxLayout *emptyLayout = new QVBoxLayout(m_emptyPage);
+    emptyLayout->setContentsMargins(24, 24, 24, 24);
+    emptyLayout->setSpacing(8);
+    emptyLayout->addStretch();
+
+    m_emptyIcon = new TaskManagerEmptyIcon(m_emptyPage);
+    m_emptyTitleLabel = new fluent::textfields::Label(tr("没有正在运行的任务"), m_emptyPage);
+    m_emptyTitleLabel->setFluentTypography(Typography::FontRole::BodyStrong);
+    m_emptyTitleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    m_emptyTitleLabel->setAlignment(Qt::AlignCenter);
+
+    emptyLayout->addWidget(m_emptyIcon, 0, Qt::AlignHCenter);
+    emptyLayout->addWidget(m_emptyTitleLabel);
+    emptyLayout->addStretch();
+
+    m_contentStack->addWidget(m_listView);
+    m_contentStack->addWidget(m_emptyPage);
+    rootLayout->addWidget(m_contentStack, 1);
+
+    fluent::layout::Card *actionCard = new fluent::layout::Card(this);
+    actionCard->setAppearance(fluent::layout::Card::Layer);
+    actionCard->setBorderVisible(true);
+    QHBoxLayout *actionLayout = new QHBoxLayout(actionCard);
+    actionLayout->setContentsMargins(10, 8, 10, 8);
+    actionLayout->setSpacing(8);
+
+    m_detailsButton = new fluent::basicinput::Button(tr("详细信息"), actionCard);
+    m_detailsButton->setFluentStyle(fluent::basicinput::Button::Standard);
+    m_detailsButton->setAccessibleName(tr("查看任务详细信息"));
+
+    m_endButton = new fluent::basicinput::Button(tr("结束任务"), actionCard);
+    m_endButton->setFluentStyle(fluent::basicinput::Button::Standard);
+    m_endButton->setCriticalOnHover(true);
+    m_endButton->setAccessibleName(tr("结束选中的任务"));
+
+    m_detailsButton->setEnabled(false);
+    m_endButton->setEnabled(false);
+
+    actionLayout->addStretch(1);
+    actionLayout->addWidget(m_detailsButton, 0);
+    actionLayout->addWidget(m_endButton, 0);
+    rootLayout->addWidget(actionCard);
+
+    connect(m_refreshButton, &fluent::basicinput::Button::clicked, this, &TaskManagerPanel::refreshRequested);
+    connect(m_detailsButton, &fluent::basicinput::Button::clicked, this, &TaskManagerPanel::detailsRequested);
+    connect(m_endButton, &fluent::basicinput::Button::clicked, this, &TaskManagerPanel::endTaskRequested);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text)
+            {
+                updateSearchClearIcon();
+                applyFilter();
+                emit searchChanged(text);
+            });
+    connect(m_sortCombo, &QComboBox::currentIndexChanged, this, [this](int index)
+            {
+                switch (index)
+                {
+                case 1:
+                    m_proxy->setSortRole(TaskMemoryBytesRole);
+                    m_proxy->sort(0, Qt::DescendingOrder);
+                    break;
+                case 2:
+                    m_proxy->setSortRole(TaskNameSortRole);
+                    m_proxy->sort(0, Qt::AscendingOrder);
+                    break;
+                default:
+                    m_proxy->setSortRole(TaskStartTimeRole);
+                    m_proxy->sort(0, Qt::AscendingOrder);
+                    break;
+                }
+                emit sortChanged();
+            });
+    connect(m_listView, &QListView::doubleClicked, this, [this](const QModelIndex &)
+            {
+                if (hasSelection())
+                {
+                    emit detailsRequested();
+                }
+            });
+    connect(m_listView->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex &, const QModelIndex &)
+            {
+                updateActionState();
+                emit selectionChanged();
+            });
+    connect(m_listView->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+            [this](const QItemSelection &, const QItemSelection &)
+            {
+                updateActionState();
+            });
+}
+
+void TaskManagerPanel::setThemeMode(ThemeMode mode)
+{
+    m_themeMode = mode;
+    applyPanelTheme();
+}
+
+void TaskManagerPanel::onThemeUpdated()
+{
+    if (m_applyingTheme)
+    {
+        return;
+    }
+    applyPanelTheme();
+}
+
+void TaskManagerPanel::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    applyPanelTheme();
+}
+
+void TaskManagerPanel::refreshFluentTree()
+{
+    const QList<QWidget *> widgets = findChildren<QWidget *>();
+    for (QWidget *widget : widgets)
+    {
+        auto *element = dynamic_cast<fluent::FluentElement *>(widget);
+        if (element)
+        {
+            element->onThemeUpdated();
+        }
+    }
+}
+
+void TaskManagerPanel::updateSearchClearIcon()
+{
+    updateFluentSearchClearIcon(m_searchEdit);
+}
+
+void TaskManagerPanel::paintEvent(QPaintEvent *event)
+{
+    QPainter painter(this);
+    const QColor background = m_backgroundColor.isValid()
+                                  ? m_backgroundColor
+                                  : palette().color(QPalette::Window);
+    painter.fillRect(rect(), background);
+    QWidget::paintEvent(event);
+}
+
+void TaskManagerPanel::applyPanelTheme()
+{
+    if (m_applyingTheme)
+    {
+        return;
+    }
+    m_applyingTheme = true;
+
+    const bool dark = m_themeMode == ThemeMode::Dark;
+    const bool eyeCare = m_themeMode == ThemeMode::EyeCare;
+    const QColor background = dark ? QColor(QStringLiteral("#252526"))
+                                   : eyeCare ? QColor(QStringLiteral("#F3E8C8"))
+                                             : QColor(QStringLiteral("#F3F3F3"));
+    const QColor foreground = dark ? QColor(QStringLiteral("#CCCCCC"))
+                                   : eyeCare ? QColor(QStringLiteral("#3B3A32"))
+                                             : QColor(QStringLiteral("#333333"));
+
+    QPalette panelPalette = palette();
+    panelPalette.setColor(QPalette::Window, background);
+    panelPalette.setColor(QPalette::WindowText, foreground);
+    panelPalette.setColor(QPalette::Base, background);
+    panelPalette.setColor(QPalette::Text, foreground);
+    setPalette(panelPalette);
+    m_backgroundColor = background;
+    if (m_emptyIcon)
+    {
+        m_emptyIcon->setDarkAppearance(dark);
+    }
+
+    applySnippetThemeOverrides(this, m_themeMode);
+    refreshFluentTree();
+    updateSearchClearIcon();
+
+    if (m_listView && m_listView->viewport())
+    {
+        m_listView->viewport()->update();
+    }
+    update();
+
+    m_applyingTheme = false;
+
+    QTimer::singleShot(0, this, [this]()
+                       {
+                           if (!m_applyingTheme)
+                           {
+                               refreshFluentTree();
+                               updateSearchClearIcon();
+                               if (m_listView && m_listView->viewport())
+                               {
+                                   m_listView->viewport()->update();
+                               }
+                               update();
+                           }
+                       });
+}
+
+void TaskManagerPanel::setMetrics(int taskCount, int windowCount, int processCount, const QString &memoryText)
+{
+    if (m_metricValueLabels.size() < 4)
+    {
+        return;
+    }
+    m_metricValueLabels.at(0)->setText(QString::number(taskCount));
+    m_metricValueLabels.at(1)->setText(QString::number(windowCount));
+    m_metricValueLabels.at(2)->setText(QString::number(processCount));
+    m_metricValueLabels.at(3)->setText(memoryText);
+}
+
+QString TaskManagerPanel::searchText() const
+{
+    return m_searchEdit ? m_searchEdit->text() : QString();
+}
+
+void TaskManagerPanel::setSearchText(const QString &text)
+{
+    if (!m_searchEdit)
+    {
+        return;
+    }
+    m_searchEdit->setText(text);
+    applyFilter();
+}
+
+void TaskManagerPanel::setTasks(const QList<TaskEntry> &tasks)
+{
+    const quint64 selectedId = selectedProcessId();
+    updateModel(tasks);
+
+    if (selectedId != 0)
+    {
+        const QModelIndex index = indexForProcessId(selectedId);
+        if (index.isValid())
+        {
+            m_listView->setCurrentIndex(index);
+            if (m_listView->selectionModel())
+            {
+                m_listView->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect);
+            }
+        }
+        else if (m_listView->selectionModel())
+        {
+            m_listView->selectionModel()->clearSelection();
+        }
+    }
+    else if (m_listView->selectionModel())
+    {
+        m_listView->selectionModel()->clearSelection();
+    }
+
+    applyFilter();
+    updateActionState();
+}
+
+void TaskManagerPanel::updateModel(const QList<TaskEntry> &tasks)
+{
+    QList<quint64> processIds;
+    processIds.reserve(tasks.size());
+    for (const TaskEntry &task : tasks)
+    {
+        processIds.append(task.processId);
+    }
+
+    const bool sameStructure = (processIds == m_processIds) && (m_model->rowCount() == tasks.size());
+    if (sameStructure)
+    {
+        for (int row = 0; row < tasks.size(); ++row)
+        {
+            updateRowData(m_model->item(row, 0), tasks.at(row));
+        }
+        return;
+    }
+
+    m_model->clear();
+    m_processIds = processIds;
+    for (int row = 0; row < tasks.size(); ++row)
+    {
+        QStandardItem *item = new QStandardItem;
+        updateRowData(item, tasks.at(row));
+        m_model->appendRow(item);
+    }
+}
+
+void TaskManagerPanel::updateRowData(QStandardItem *item, const TaskEntry &task)
+{
+    if (!item)
+    {
+        return;
+    }
+
+    const QString statusText = task.statusText.isEmpty() ? tr("运行中") : task.statusText;
+    const QString metaText = tr("PID %1 · 进程 %2 · 内存 %3 · %4")
+                                 .arg(QString::number(task.processId))
+                                 .arg(task.processCount)
+                                 .arg(task.memoryText)
+                                 .arg(task.startTimeText);
+    const QString toolTip = task.toolTip.isEmpty() ? task.programPath : task.toolTip;
+
+    item->setEditable(false);
+    item->setData(task.programName, Qt::DisplayRole);
+    item->setData(task.icon, Qt::DecorationRole);
+    item->setData(toolTip, Qt::ToolTipRole);
+    item->setData(toolTip, TaskToolTipRole);
+    item->setData(QVariant::fromValue(task.processId), TaskProcessIdRole);
+    item->setData(task.windowText, TaskWindowTextRole);
+    item->setData(metaText, TaskMetaTextRole);
+    item->setData(statusText, TaskStatusTextRole);
+    item->setData(QVariant::fromValue(task.memoryBytes), TaskMemoryBytesRole);
+    item->setData(QVariant::fromValue(task.startTimeMs), TaskStartTimeRole);
+    item->setData(task.programName.toLower(), TaskNameSortRole);
+}
+
+QModelIndex TaskManagerPanel::indexForProcessId(quint64 processId) const
+{
+    if (!m_proxy)
+    {
+        return QModelIndex();
+    }
+    for (int row = 0; row < m_proxy->rowCount(); ++row)
+    {
+        const QModelIndex index = m_proxy->index(row, 0);
+        if (index.data(TaskProcessIdRole).toULongLong() == processId)
+        {
+            return index;
+        }
+    }
+    return QModelIndex();
+}
+
+void TaskManagerPanel::applyFilter()
+{
+    if (!m_proxy || !m_searchEdit)
+    {
+        return;
+    }
+
+    const quint64 selectedId = selectedProcessId();
+    m_proxy->setSearchText(m_searchEdit->text());
+
+    if (selectedId != 0)
+    {
+        const QModelIndex index = indexForProcessId(selectedId);
+        if (index.isValid())
+        {
+            if (m_listView->currentIndex() != index)
+            {
+                m_listView->setCurrentIndex(index);
+                if (m_listView->selectionModel())
+                {
+                    m_listView->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect);
+                }
+            }
+        }
+        else if (m_listView->selectionModel())
+        {
+            m_listView->selectionModel()->clearSelection();
+            m_listView->setCurrentIndex(QModelIndex());
+        }
+    }
+    else if (m_listView->selectionModel() && m_listView->selectionModel()->hasSelection())
+    {
+        m_listView->selectionModel()->clearSelection();
+        m_listView->setCurrentIndex(QModelIndex());
+    }
+
+    updateContentState();
+    updateActionState();
+}
+
+void TaskManagerPanel::updateContentState()
+{
+    if (!m_contentStack)
+    {
+        return;
+    }
+
+    const int totalCount = m_model ? m_model->rowCount() : 0;
+    const int visibleCount = m_proxy ? m_proxy->rowCount() : 0;
+
+    if (totalCount == 0)
+    {
+        m_emptyTitleLabel->setText(tr("没有正在运行的任务"));
+        m_contentStack->setCurrentWidget(m_emptyPage);
+        return;
+    }
+
+    if (visibleCount == 0)
+    {
+        m_emptyTitleLabel->setText(tr("没有匹配的任务"));
+        m_contentStack->setCurrentWidget(m_emptyPage);
+        return;
+    }
+
+    m_contentStack->setCurrentWidget(m_listView);
+}
+
+void TaskManagerPanel::updateActionState()
+{
+    const bool hasTaskSelection = hasSelection();
+    if (m_detailsButton)
+    {
+        m_detailsButton->setEnabled(hasTaskSelection);
+    }
+    if (m_endButton)
+    {
+        m_endButton->setEnabled(hasTaskSelection);
+    }
+}
+
+quint64 TaskManagerPanel::selectedProcessId() const
+{
+    if (!m_listView || !m_listView->selectionModel())
+    {
+        return 0;
+    }
+    if (!m_listView->selectionModel()->hasSelection())
+    {
+        return 0;
+    }
+    const QModelIndex index = m_listView->currentIndex();
+    if (!index.isValid())
+    {
+        return 0;
+    }
+    return index.data(TaskProcessIdRole).toULongLong();
+}
+
+bool TaskManagerPanel::hasSelection() const
+{
+    return selectedProcessId() != 0;
+}
+
+void TaskManagerPanel::clearSelection()
+{
+    if (m_listView && m_listView->selectionModel())
+    {
+        m_listView->selectionModel()->clearSelection();
+    }
+    updateActionState();
+}
+
+int TaskManagerPanel::visibleTaskCount() const
+{
+    return m_proxy ? m_proxy->rowCount() : 0;
+}
+
+int TaskManagerPanel::totalTaskCount() const
+{
+    return m_model ? m_model->rowCount() : 0;
+}
+
+void TaskManagerPanel::showTaskDetails(const TaskDetails &details)
+{
+    fluent::dialogs_flyouts::Dialog dialog(this);
+    dialog.setWindowTitle(tr("任务详细信息 - %1").arg(details.programName));
+    dialog.resize(820, 600);
+
+    QVBoxLayout *dialogLayout = new QVBoxLayout(&dialog);
+    dialogLayout->setContentsMargins(24, 22, 24, 20);
+    dialogLayout->setSpacing(14);
+
+    fluent::textfields::Label *titleLabel = new fluent::textfields::Label(
+        tr("任务详细信息 - %1").arg(details.programName), &dialog);
+    titleLabel->setFluentTypography(Typography::FontRole::Subtitle);
+    titleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    dialogLayout->addWidget(titleLabel);
+
+    QHBoxLayout *headerLayout = new QHBoxLayout;
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(12);
+
+    QLabel *iconLabel = new QLabel(&dialog);
+    iconLabel->setFixedSize(40, 40);
+    iconLabel->setAlignment(Qt::AlignCenter);
+    if (!details.icon.isNull())
+    {
+        const qreal ratio = devicePixelRatioF();
+        QPixmap iconPixmap = details.icon.pixmap(QSize(32, 32), ratio);
+        iconPixmap.setDevicePixelRatio(ratio);
+        iconLabel->setPixmap(iconPixmap);
+    }
+    headerLayout->addWidget(iconLabel, 0, Qt::AlignTop);
+
+    QVBoxLayout *headerTextLayout = new QVBoxLayout;
+    headerTextLayout->setContentsMargins(0, 0, 0, 0);
+    headerTextLayout->setSpacing(2);
+
+    fluent::textfields::Label *nameLabel = new fluent::textfields::Label(details.programName, &dialog);
+    nameLabel->setFluentTypography(Typography::FontRole::BodyLargeStrong);
+    nameLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    nameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+    fluent::textfields::Label *pathLabel = new fluent::textfields::Label(details.programPath, &dialog);
+    pathLabel->setFluentTypography(Typography::FontRole::Caption);
+    pathLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+    pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    pathLabel->setWordWrap(true);
+
+    headerTextLayout->addWidget(nameLabel);
+    headerTextLayout->addWidget(pathLabel);
+    headerLayout->addLayout(headerTextLayout, 1);
+    dialogLayout->addLayout(headerLayout);
+
+    fluent::layout::Card *summaryCard = new fluent::layout::Card(&dialog);
+    summaryCard->setAppearance(fluent::layout::Card::Layer);
+    summaryCard->setBorderVisible(true);
+    QGridLayout *summaryLayout = new QGridLayout(summaryCard);
+    summaryLayout->setContentsMargins(16, 14, 16, 14);
+    summaryLayout->setHorizontalSpacing(14);
+    summaryLayout->setVerticalSpacing(8);
+
+    struct SummaryItem
+    {
+        QString caption;
+        QString value;
+    };
+    const QList<SummaryItem> summaryItems = {
+        {tr("根进程 PID"), details.rootProcessIdText},
+        {tr("启动时间"), details.startTimeText},
+        {tr("运行时长"), details.runningTimeText},
+        {tr("启动方式"), details.launchModeText},
+        {tr("进程数"), details.processCountText},
+        {tr("线程数"), details.threadCountText},
+        {tr("总工作集"), details.memoryText},
+        {tr("可见窗口数"), details.windowCountText}};
+
+    for (int index = 0; index < summaryItems.size(); ++index)
+    {
+        const int row = index / 2;
+        const int column = (index % 2) * 2;
+
+        fluent::textfields::Label *captionLabel = new fluent::textfields::Label(
+            summaryItems.at(index).caption, summaryCard);
+        captionLabel->setFluentTypography(Typography::FontRole::Caption);
+        captionLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+
+        fluent::textfields::Label *valueLabel = new fluent::textfields::Label(
+            summaryItems.at(index).value, summaryCard);
+        valueLabel->setFluentTypography(Typography::FontRole::Body);
+        valueLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+        valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+        summaryLayout->addWidget(captionLabel, row, column);
+        summaryLayout->addWidget(valueLabel, row, column + 1);
+    }
+    summaryLayout->setColumnStretch(1, 1);
+    summaryLayout->setColumnStretch(3, 1);
+    dialogLayout->addWidget(summaryCard);
+
+    const auto createSection = [&dialog](const QString &caption, const QString &text) -> QWidget *
+    {
+        QWidget *section = new QWidget(&dialog);
+        QVBoxLayout *sectionLayout = new QVBoxLayout(section);
+        sectionLayout->setContentsMargins(0, 0, 0, 0);
+        sectionLayout->setSpacing(6);
+
+        fluent::textfields::Label *captionLabel = new fluent::textfields::Label(caption, section);
+        captionLabel->setFluentTypography(Typography::FontRole::BodyStrong);
+        captionLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+
+        fluent::textfields::TextEdit *textEdit = new fluent::textfields::TextEdit(section);
+        textEdit->setReadOnly(true);
+        textEdit->setAutoResizeEnabled(false);
+        textEdit->setFrameVisible(true);
+        textEdit->setFontRole(Typography::FontRole::Caption);
+        textEdit->setLineHeight(20);
+        textEdit->setPlainText(text);
+        textEdit->setMinimumHeight(150);
+
+        sectionLayout->addWidget(captionLabel);
+        sectionLayout->addWidget(textEdit, 1);
+        return section;
+    };
+
+    QHBoxLayout *sectionLayout = new QHBoxLayout;
+    sectionLayout->setContentsMargins(0, 0, 0, 0);
+    sectionLayout->setSpacing(14);
+    sectionLayout->addWidget(createSection(tr("进程信息"), details.processText), 1);
+    sectionLayout->addWidget(createSection(tr("窗口信息"), details.windowText), 1);
+    dialogLayout->addLayout(sectionLayout, 1);
+
+    QHBoxLayout *buttonLayout = new QHBoxLayout;
+    buttonLayout->setContentsMargins(0, 0, 0, 0);
+    buttonLayout->setSpacing(8);
+
+    fluent::basicinput::Button *closeButton = new fluent::basicinput::Button(tr("关闭"), &dialog);
+    closeButton->setFluentStyle(fluent::basicinput::Button::Standard);
+    closeButton->setMinimumWidth(96);
+    connect(closeButton, &fluent::basicinput::Button::clicked, &dialog, &QDialog::accept);
+
+    buttonLayout->addStretch(1);
+    buttonLayout->addWidget(closeButton);
+    dialogLayout->addLayout(buttonLayout);
+
+    applySnippetThemeOverrides(&dialog, m_themeMode);
+    dialog.exec();
+}
+
+bool TaskManagerPanel::confirmEndTask(const QString &programName)
+{
+    fluent::dialogs_flyouts::ContentDialog dialog(this);
+    dialog.setTitle(tr("结束任务"));
+    dialog.setPrimaryButtonText(tr("结束任务"));
+    dialog.setCloseButtonText(tr("取消"));
+    dialog.setDefaultButton(fluent::dialogs_flyouts::ContentDialog::Close);
+
+    QWidget *content = new QWidget;
+    QVBoxLayout *contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(0);
+
+    fluent::textfields::Label *messageLabel = new fluent::textfields::Label(
+        tr("确定要结束“%1”及其由 IDE 启动的子进程吗？").arg(programName), content);
+    messageLabel->setWordWrap(true);
+    messageLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+    contentLayout->addWidget(messageLabel);
+    content->setMinimumWidth(400);
+    dialog.setContent(content);
+
+    const QList<fluent::basicinput::Button *> dialogButtons =
+        dialog.findChildren<fluent::basicinput::Button *>();
+    for (fluent::basicinput::Button *button : dialogButtons)
+    {
+        button->setAutoDefault(false);
+        button->setDefault(false);
+        button->setCriticalOnHover(false);
+        if (button->text() == tr("结束任务"))
+        {
+            button->setFluentStyle(fluent::basicinput::Button::Accent);
+        }
+        else
+        {
+            button->setFluentStyle(fluent::basicinput::Button::Standard);
+            if (button->text() == tr("取消"))
+            {
+                button->setFocusPolicy(Qt::StrongFocus);
+                button->setDefault(true);
+                button->setFocus(Qt::OtherFocusReason);
+                const QPointer<fluent::basicinput::Button> cancelButton(button);
+                QTimer::singleShot(0, &dialog, [cancelButton]()
+                {
+                    if (cancelButton && cancelButton->isVisible())
+                    {
+                        cancelButton->setFocus(Qt::OtherFocusReason);
+                    }
+                });
+            }
+        }
+    }
+
+    applySnippetThemeOverrides(&dialog, m_themeMode);
+    return dialog.exec() == fluent::dialogs_flyouts::ContentDialog::ResultPrimary;
+}
+
+class IDEComboChevronOverlay final : public QWidget
+{
+public:
+    explicit IDEComboChevronOverlay(fluent::basicinput::ComboBox *combo)
+        : QWidget(combo), m_combo(combo)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        combo->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (object == m_combo)
+        {
+            switch (event->type())
+            {
+            case QEvent::Resize:
+            case QEvent::Show:
+            case QEvent::LayoutRequest:
+            case QEvent::LayoutDirectionChange:
+            case QEvent::ChildAdded:
+            {
+                QTimer::singleShot(0, this, [this]()
+                {
+                    const int x = m_combo->layoutDirection() == Qt::RightToLeft ? 7 : m_combo->width() - 31;
+                    setGeometry(x, 0, 24, m_combo->height());
+                    setVisible(m_combo->isEditable());
+                    raise();
+                    update();
+                });
+                break;
+            }
+            case QEvent::PaletteChange:
+            case QEvent::EnabledChange:
+            case QEvent::StyleChange:
+            {
+                update();
+                break;
+            }
+            default:
+            {
+                break;
+            }
+            }
+        }
+        return QWidget::eventFilter(object, event);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const auto &colors = m_combo->themeColorsRef();
+        QColor color = m_combo->isEnabled() ? colors.textSecondary : colors.textDisabled;
+        if (m_combo->isEnabled())
+        {
+            color.setAlpha(255);
+        }
+        QPen pen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        QPainterPath path;
+        const qreal x = width() / 2.0;
+        const qreal y = height() / 2.0;
+        path.moveTo(x - 4.5, y - 2.0);
+        path.lineTo(x, y + 2.0);
+        path.lineTo(x + 4.5, y - 2.0);
+        painter.drawPath(path);
+    }
+
+private:
+    fluent::basicinput::ComboBox *m_combo;
+};
+
+class SnippetComboBox final : public fluent::basicinput::ComboBox
+{
+    Q_OBJECT
+
+public:
+    explicit SnippetComboBox(QWidget *parent = nullptr)
+        : fluent::basicinput::ComboBox(parent)
+    {
+        setChevronGlyph(QString());
+        setMinimumWidth(120);
+        auto *overlay = new IDEComboChevronOverlay(this);
+        overlay->hide();
+    }
+
+    void showPopup() override
+    {
+        fluent::basicinput::ComboBox::showPopup();
+        QAbstractItemView *popupView = findFluentComboPopupView(this);
+        applyFluentComboPopupTheme(this, popupView);
+        watchIDEComboPopup(this, popupView);
+        if (popupView && !popupView->property("taskManagerItemDelegate").toBool())
+        {
+            popupView->setItemDelegate(new TaskManagerComboBoxItemDelegate(this, popupView));
+            popupView->setProperty("taskManagerItemDelegate", true);
+        }
+    }
+
+    void hidePopup() override
+    {
+        fluent::basicinput::ComboBox::hidePopup();
+        setPressProgress(0.0);
+        if (!isEditable())
+        {
+            clearFocus();
+        }
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        fluent::basicinput::ComboBox::paintEvent(event);
+        if (isEditable())
+        {
+            return;
+        }
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const fluent::FluentElement::Colors &colors = themeColorsRef();
+        QColor arrowColor = isEnabled() ? colors.textSecondary : colors.textDisabled;
+        if (isEnabled())
+        {
+            arrowColor.setAlpha(255);
+        }
+        QPen arrowPen(arrowColor, 1.6);
+        arrowPen.setCapStyle(Qt::RoundCap);
+        arrowPen.setJoinStyle(Qt::RoundJoin);
+        painter.setPen(arrowPen);
+        painter.setBrush(Qt::NoBrush);
+
+        const qreal centerX = layoutDirection() == Qt::RightToLeft ? 19.0 : width() - 19.0;
+        const qreal centerY = height() / 2.0;
+        QPainterPath arrowPath;
+        arrowPath.moveTo(centerX - 4.5, centerY - 2.0);
+        arrowPath.lineTo(centerX, centerY + 2.0);
+        arrowPath.lineTo(centerX + 4.5, centerY - 2.0);
+        painter.drawPath(arrowPath);
+    }
+};
+
+static void configureIDEEmbeddedCodeEditor(CodeEditor *editor, ThemeMode mode, const QFont &font, bool markdown = false)
+{
+    editor->setEditorFont(font);
+    editor->setIndentSize(4);
+    editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    editor->setLineNumbersEnabled(true);
+    editor->enableBasicEditingMode(!markdown);
+    if (!markdown)
+    {
+        new CppHighlighter(editor->document());
+    }
+    editor->setThemeMode(mode);
+}
+
+class SnippetEditorDialog final : public QDialog
+{
+    Q_OBJECT
+
+public:
+    explicit SnippetEditorDialog(ThemeMode themeMode, const QStringList &categories, QWidget *parent = nullptr)
+        : QDialog(parent),
+          m_themeMode(themeMode),
+          m_subtitleLabel(nullptr),
+          m_nameLabel(nullptr),
+          m_categoryLabel(nullptr),
+          m_codeLabel(nullptr),
+          m_nameEdit(nullptr),
+          m_categoryCombo(nullptr),
+          m_codeEdit(nullptr),
+          m_errorLabel(nullptr),
+          m_saveButton(nullptr),
+          m_cancelButton(nullptr)
+    {
+        setObjectName(QStringLiteral("SnippetEditorDialog"));
+        setModal(true);
+        setWindowTitle(tr("新建代码片段"));
+        setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        setMinimumSize(560, 520);
+        resize(640, 620);
+        setSizeGripEnabled(true);
+        setupUI(categories);
+        applyTheme();
+    }
+
+    void setEditing(bool editing)
+    {
+        const QString title = editing ? tr("编辑代码片段") : tr("新建代码片段");
+        setWindowTitle(title);
+        m_subtitleLabel->setText(editing
+                                     ? tr("修改片段的名称、类别或代码内容。")
+                                     : QString());
+        m_subtitleLabel->setVisible(editing);
+    }
+
+    void setSnippet(const QString &name, const QString &category, const QString &code)
+    {
+        m_nameEdit->setText(name);
+        m_categoryCombo->setCurrentText(snippetNormalizedCategory(category));
+        m_codeEdit->setPlainText(code);
+        applyCodeFont();
+        m_errorLabel->clear();
+        m_errorLabel->setVisible(false);
+    }
+
+    QString snippetName() const
+    {
+        return m_nameEdit->text().trimmed();
+    }
+
+    QString snippetCategory() const
+    {
+        return snippetNormalizedCategory(m_categoryCombo->currentText());
+    }
+
+    QString snippetCode() const
+    {
+        return m_codeEdit->toPlainText();
+    }
+
+    void setError(const QString &message)
+    {
+        m_errorLabel->setText(message);
+        m_errorLabel->setVisible(!message.isEmpty());
+        if (QLayout *dialogLayout = layout())
+        {
+            dialogLayout->activate();
+        }
+    }
+
+    void focusName()
+    {
+        m_nameEdit->setFocus(Qt::OtherFocusReason);
+        m_nameEdit->selectAll();
+    }
+
+    void focusCode()
+    {
+        m_codeEdit->setFocus(Qt::OtherFocusReason);
+    }
+
+signals:
+    void saveRequested();
+
+protected:
+    void showEvent(QShowEvent *event) override
+    {
+        QDialog::showEvent(event);
+        FluentTitleBarThemeController::apply(this);
+        applyCodeFont();
+        m_nameEdit->setFocus(Qt::OtherFocusReason);
+        m_nameEdit->selectAll();
+    }
+
+private:
+    void applyCodeFont()
+    {
+        if (!m_codeEdit)
+        {
+            return;
+        }
+        QFont codeFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        codeFont.setPointSize(10);
+        m_codeEdit->setEditorFont(codeFont);
+    }
+
+    void setupUI(const QStringList &categories)
+    {
+        QVBoxLayout *rootLayout = new QVBoxLayout(this);
+        rootLayout->setContentsMargins(24, 22, 24, 22);
+        rootLayout->setSpacing(12);
+
+        m_subtitleLabel = new fluent::textfields::Label(this);
+        m_subtitleLabel->setFluentTypography(Typography::FontRole::Body);
+        m_subtitleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+        m_subtitleLabel->setWordWrap(true);
+        rootLayout->addWidget(m_subtitleLabel);
+
+        rootLayout->addSpacing(4);
+
+        m_nameLabel = new fluent::textfields::Label(tr("名称"), this);
+        m_nameLabel->setFluentTypography(Typography::FontRole::BodyStrong);
+        rootLayout->addWidget(m_nameLabel);
+
+        m_nameEdit = new fluent::textfields::LineEdit(this);
+        m_nameEdit->setPlaceholderText(tr("例如：快速排序"));
+        m_nameEdit->setMaxLength(60);
+        m_nameEdit->setAccessibleName(tr("片段名称"));
+        rootLayout->addWidget(m_nameEdit);
+
+        m_categoryLabel = new fluent::textfields::Label(tr("类别"), this);
+        m_categoryLabel->setFluentTypography(Typography::FontRole::BodyStrong);
+        rootLayout->addWidget(m_categoryLabel);
+
+        m_categoryCombo = new SnippetComboBox(this);
+        m_categoryCombo->setEditable(true);
+        m_categoryCombo->setInsertPolicy(QComboBox::NoInsert);
+        m_categoryCombo->setAccessibleName(tr("片段类别"));
+        m_categoryCombo->setToolTip(tr("可以直接输入新的类别名称"));
+
+        QStringList categoryOptions = categories;
+        categoryOptions.removeDuplicates();
+        categoryOptions.sort(Qt::CaseInsensitive);
+        m_categoryCombo->addItems(categoryOptions);
+        if (m_categoryCombo->count() == 0)
+        {
+            m_categoryCombo->addItem(QStringLiteral("General"));
+        }
+        m_categoryCombo->setCurrentIndex(0);
+        if (QLineEdit *categoryEditor = m_categoryCombo->lineEdit())
+        {
+            categoryEditor->setMaxLength(40);
+        }
+        if (fluent::textfields::LineEdit *fluentEditor = m_categoryCombo->fluentLineEdit())
+        {
+            fluentEditor->setClearButtonEnabled(false);
+        }
+        rootLayout->addWidget(m_categoryCombo);
+
+        m_codeLabel = new fluent::textfields::Label(tr("代码"), this);
+        m_codeLabel->setFluentTypography(Typography::FontRole::BodyStrong);
+        rootLayout->addWidget(m_codeLabel);
+
+        m_codeEdit = new CodeEditor(this);
+        configureIDEEmbeddedCodeEditor(m_codeEdit, m_themeMode, QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        m_codeEdit->setPlaceholderText(tr("在此输入代码"));
+        m_codeEdit->setMinimumHeight(260);
+        m_codeEdit->setAccessibleName(tr("片段代码"));
+        m_codeEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        rootLayout->addWidget(m_codeEdit, 1);
+
+        m_errorLabel = new fluent::textfields::Label(this);
+        m_errorLabel->setFluentTypography(Typography::FontRole::Caption);
+        m_errorLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Critical);
+        m_errorLabel->setWordWrap(true);
+        m_errorLabel->setVisible(false);
+        rootLayout->addWidget(m_errorLabel);
+
+        QHBoxLayout *buttonLayout = new QHBoxLayout;
+        buttonLayout->setSpacing(8);
+
+        m_cancelButton = new fluent::basicinput::Button(tr("取消"), this);
+        m_cancelButton->setFluentStyle(fluent::basicinput::Button::Subtle);
+        m_cancelButton->setMinimumWidth(96);
+        m_cancelButton->setAutoDefault(false);
+
+        m_saveButton = new fluent::basicinput::Button(tr("保存"), this);
+        m_saveButton->setFluentStyle(fluent::basicinput::Button::Accent);
+        m_saveButton->setMinimumWidth(96);
+        m_saveButton->setAutoDefault(false);
+
+        buttonLayout->addStretch();
+        buttonLayout->addWidget(m_cancelButton);
+        buttonLayout->addWidget(m_saveButton);
+        rootLayout->addLayout(buttonLayout);
+
+        connect(m_cancelButton, &fluent::basicinput::Button::clicked, this, &QDialog::reject);
+        connect(m_saveButton, &fluent::basicinput::Button::clicked, this, &SnippetEditorDialog::saveRequested);
+        connect(m_nameEdit, &QLineEdit::returnPressed, this, &SnippetEditorDialog::saveRequested);
+
+        QWidget::setTabOrder(m_nameEdit, m_categoryCombo);
+        QWidget::setTabOrder(m_categoryCombo, m_codeEdit);
+        QWidget::setTabOrder(m_codeEdit, m_cancelButton);
+        QWidget::setTabOrder(m_cancelButton, m_saveButton);
+    }
+
+    void applyTheme()
+    {
+        QColor background;
+        QColor foreground;
+        if (m_themeMode == ThemeMode::Dark)
+        {
+            background = QColor(QStringLiteral("#252526"));
+            foreground = QColor(QStringLiteral("#F0F0F0"));
+        }
+        else if (m_themeMode == ThemeMode::EyeCare)
+        {
+            background = QColor(QStringLiteral("#FDF6E3"));
+            foreground = QColor(QStringLiteral("#3B3A32"));
+        }
+        else
+        {
+            background = QColor(QStringLiteral("#F9F9F9"));
+            foreground = QColor(QStringLiteral("#202020"));
+        }
+
+        QPalette dialogPalette = palette();
+        dialogPalette.setColor(QPalette::Window, background);
+        dialogPalette.setColor(QPalette::WindowText, foreground);
+        dialogPalette.setColor(QPalette::Base, background);
+        dialogPalette.setColor(QPalette::Text, foreground);
+        setPalette(dialogPalette);
+        setAutoFillBackground(true);
+        setStyleSheet(QStringLiteral("QDialog#SnippetEditorDialog { background-color: %1; }")
+                          .arg(background.name()));
+
+        applySnippetThemeOverrides(this, m_themeMode);
+        applyCodeFont();
+    }
+
+    ThemeMode m_themeMode;
+    fluent::textfields::Label *m_subtitleLabel;
+    fluent::textfields::Label *m_nameLabel;
+    fluent::textfields::Label *m_categoryLabel;
+    fluent::textfields::Label *m_codeLabel;
+    fluent::textfields::LineEdit *m_nameEdit;
+    SnippetComboBox *m_categoryCombo;
+    CodeEditor *m_codeEdit;
+    fluent::textfields::Label *m_errorLabel;
+    fluent::basicinput::Button *m_saveButton;
+    fluent::basicinput::Button *m_cancelButton;
+};
+
+class SnippetManager : public QDockWidget, public fluent::FluentElement
 {
     Q_OBJECT
 
@@ -14600,6 +17387,7 @@ public:
     QString getSnippet(const QString &name) const;
     QStringList getCategories() const;
     QStringList getSnippetsInCategory(const QString &category) const;
+    void setThemeMode(ThemeMode mode);
 
 public slots:
     void insertSnippet(const QString &name);
@@ -14607,307 +17395,1142 @@ public slots:
 signals:
     void snippetInserted(const QString &code);
 
-private slots:
-    void onSnippetDoubleClicked(QListWidgetItem *item);
-    void onAddSnippetClicked();
-    void onEditSnippetClicked();
-    void onDeleteSnippetClicked();
-    void onCategoryChanged(const QString &category);
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    void onThemeUpdated() override;
 
 private:
-    QMap<QString, QMap<QString, QString>> snippets;
-    QListWidget *snippetList;
-    QComboBox *categoryCombo;
-    QLineEdit *searchEdit;
+    struct SnippetRecord
+    {
+        QString id;
+        QString name;
+        QString category;
+        QString code;
+    };
 
     void setupUI();
+    void applyTheme();
     void loadSnippets();
     void saveSnippets();
+    bool loadLegacySnippets(QSettings &settings);
+    void seedDefaultSnippets();
+    void rebuildCategoryCombo();
     void refreshSnippetList();
+    void updateActionState();
+    void updateCountLabel();
+    void selectSnippet(const QString &id);
+    QModelIndex selectedIndex() const;
+    QString currentSnippetId() const;
+    const SnippetRecord *selectedRecord() const;
+    const SnippetRecord *snippetById(const QString &id) const;
+    int indexOfSnippet(const QString &id) const;
+    QString validateSnippet(const QString &name, const QString &category, const QString &code,
+                            const QString &editingId) const;
+    void insertSelectedSnippet();
+    void editSelectedSnippet();
+    void deleteSelectedSnippet();
+    void showEditor(const QString &id);
+    bool confirmDelete(const QString &name);
+
+    QWidget *m_root;
+    fluent::textfields::Label *m_countLabel;
+    fluent::textfields::LineEdit *m_searchEdit;
+    SnippetComboBox *m_categoryCombo;
+    fluent::collections::ListView *m_listView;
+    QStandardItemModel *m_model;
+    fluent::basicinput::Button *m_insertButton;
+    fluent::basicinput::Button *m_addButton;
+    fluent::basicinput::Button *m_editButton;
+    fluent::basicinput::Button *m_deleteButton;
+    fluent::textfields::Label *m_hintLabel;
+    QList<SnippetRecord> m_snippets;
+    ThemeMode m_themeMode;
+    bool m_applyingTheme;
 };
 
 SnippetManager::SnippetManager(QWidget *parent)
-    : QDockWidget(tr("代码片段"), parent)
+    : QDockWidget(tr("代码片段"), parent),
+      m_root(nullptr),
+      m_countLabel(nullptr),
+      m_searchEdit(nullptr),
+      m_categoryCombo(nullptr),
+      m_listView(nullptr),
+      m_model(nullptr),
+      m_insertButton(nullptr),
+      m_addButton(nullptr),
+      m_editButton(nullptr),
+      m_deleteButton(nullptr),
+      m_hintLabel(nullptr),
+      m_themeMode(ThemeMode::Dark),
+      m_applyingTheme(false)
 {
+    setObjectName(QStringLiteral("SnippetManagerDock"));
     setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    setFeatures(DockWidgetMovable | DockWidgetClosable);
-
+    setFeatures(QDockWidget::NoDockWidgetFeatures);
+    setTitleBarWidget(new QWidget(this));
     setupUI();
     loadSnippets();
 }
 
 void SnippetManager::setupUI()
 {
-    QWidget *mainWidget = new QWidget(this);
-    QVBoxLayout *layout = new QVBoxLayout(mainWidget);
+    m_root = new QWidget(this);
+    m_root->setObjectName(QStringLiteral("SnippetPanelRoot"));
+    m_root->setAutoFillBackground(true);
 
-    searchEdit = new QLineEdit(this);
-    searchEdit->setPlaceholderText(tr("搜索代码片段..."));
-    layout->addWidget(searchEdit);
+    QVBoxLayout *rootLayout = new QVBoxLayout(m_root);
+    rootLayout->setContentsMargins(18, 16, 18, 16);
+    rootLayout->setSpacing(10);
 
-    QHBoxLayout *categoryLayout = new QHBoxLayout;
-    categoryLayout->addWidget(new QLabel(tr("类别:")));
-    categoryCombo = new QComboBox(this);
-    categoryLayout->addWidget(categoryCombo);
-    layout->addLayout(categoryLayout);
+    QHBoxLayout *filterLayout = new QHBoxLayout;
+    filterLayout->setSpacing(8);
 
-    snippetList = new QListWidget(this);
-    layout->addWidget(snippetList);
+    m_searchEdit = new fluent::textfields::LineEdit(m_root);
+    m_searchEdit->setPlaceholderText(tr("搜索名称或代码"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setAccessibleName(tr("搜索代码片段"));
+    m_searchEdit->setMinimumWidth(150);
+    m_searchEdit->setCursor(Qt::IBeamCursor);
+    filterLayout->addWidget(m_searchEdit, 1);
+    updateFluentSearchClearIcon(m_searchEdit);
+
+    m_categoryCombo = new SnippetComboBox(m_root);
+    m_categoryCombo->setAccessibleName(tr("代码片段类别"));
+    m_categoryCombo->setToolTip(tr("按类别筛选代码片段"));
+    m_categoryCombo->setMinimumWidth(120);
+    m_categoryCombo->setMaximumWidth(160);
+    filterLayout->addWidget(m_categoryCombo, 0, Qt::AlignRight);
+
+    rootLayout->addLayout(filterLayout);
+
+    m_model = new QStandardItemModel(this);
+    m_listView = new fluent::collections::ListView(m_root);
+    m_listView->setModel(m_model);
+    m_listView->setSelectionMode(fluent::collections::ListView::SelectionMode::Single);
+    m_listView->setTrailingTextRole(SnippetCategoryRole);
+    m_listView->setFontRole(Typography::FontRole::Body);
+    m_listView->setBorderVisible(true);
+    m_listView->setBackgroundVisible(true);
+    m_listView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_listView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_listView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_listView->setUniformItemSizes(false);
+    m_listView->setWordWrap(false);
+    m_listView->setSpacing(0);
+    m_listView->setTextElideMode(Qt::ElideRight);
+    m_listView->setAccessibleName(tr("代码片段列表"));
+    rootLayout->addWidget(m_listView, 1);
+
+    QHBoxLayout *hintLayout = new QHBoxLayout;
+    hintLayout->setSpacing(8);
+
+    m_hintLabel = new fluent::textfields::Label(m_root);
+    m_hintLabel->setFluentTypography(Typography::FontRole::Caption);
+    m_hintLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+    m_hintLabel->setTextElideMode(Qt::ElideRight);
+    hintLayout->addWidget(m_hintLabel, 1);
+    m_hintLabel->hide();
+    hintLayout->addStretch(1);
+
+    m_countLabel = new fluent::textfields::Label(m_root);
+    m_countLabel->setFluentTypography(Typography::FontRole::Caption);
+    m_countLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+    m_countLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    hintLayout->addWidget(m_countLabel, 0);
+
+    rootLayout->addLayout(hintLayout);
 
     QHBoxLayout *buttonLayout = new QHBoxLayout;
-    QPushButton *addButton = new QPushButton(tr("添加"), this);
-    QPushButton *editButton = new QPushButton(tr("编辑"), this);
-    QPushButton *deleteButton = new QPushButton(tr("删除"), this);
+    buttonLayout->setSpacing(8);
 
-    buttonLayout->addWidget(addButton);
-    buttonLayout->addWidget(editButton);
-    buttonLayout->addWidget(deleteButton);
-    layout->addLayout(buttonLayout);
+    m_insertButton = new fluent::basicinput::Button(tr("插入"), m_root);
+    m_insertButton->setFluentStyle(fluent::basicinput::Button::Accent);
+    m_insertButton->setAccessibleName(tr("插入选中的代码片段"));
 
-    setWidget(mainWidget);
+    m_addButton = new fluent::basicinput::Button(tr("新建"), m_root);
+    m_addButton->setFluentStyle(fluent::basicinput::Button::Standard);
+    m_addButton->setAccessibleName(tr("新建代码片段"));
 
-    connect(snippetList, &QListWidget::itemDoubleClicked,
-            this, &SnippetManager::onSnippetDoubleClicked);
-    connect(addButton, &QPushButton::clicked,
-            this, &SnippetManager::onAddSnippetClicked);
-    connect(editButton, &QPushButton::clicked,
-            this, &SnippetManager::onEditSnippetClicked);
-    connect(deleteButton, &QPushButton::clicked,
-            this, &SnippetManager::onDeleteSnippetClicked);
-    connect(categoryCombo, &QComboBox::currentTextChanged,
-            this, &SnippetManager::onCategoryChanged);
-    connect(searchEdit, &QLineEdit::textChanged,
-            this, [this](const QString &text)
+    m_editButton = new fluent::basicinput::Button(tr("编辑"), m_root);
+    m_editButton->setFluentStyle(fluent::basicinput::Button::Standard);
+    m_editButton->setAccessibleName(tr("编辑选中的代码片段"));
+
+    m_deleteButton = new fluent::basicinput::Button(tr("删除"), m_root);
+    m_deleteButton->setFluentStyle(fluent::basicinput::Button::Standard);
+    m_deleteButton->setCriticalOnHover(true);
+    m_deleteButton->setAccessibleName(tr("删除选中的代码片段"));
+
+    for (fluent::basicinput::Button *button : {m_insertButton, m_addButton, m_editButton, m_deleteButton})
+    {
+        button->setMinimumWidth(64);
+        button->setMinimumHeight(32);
+    }
+
+    buttonLayout->addWidget(m_insertButton, 1);
+    buttonLayout->addWidget(m_addButton, 1);
+    buttonLayout->addWidget(m_editButton, 1);
+    buttonLayout->addWidget(m_deleteButton, 1);
+    rootLayout->addLayout(buttonLayout);
+
+    setWidget(m_root);
+
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &)
             {
-                Q_UNUSED(text)
+                updateFluentSearchClearIcon(m_searchEdit);
                 refreshSnippetList();
             });
+    connect(m_categoryCombo, &QComboBox::currentIndexChanged, this, [this](int)
+            {
+                refreshSnippetList();
+            });
+    connect(m_insertButton, &fluent::basicinput::Button::clicked, this, &SnippetManager::insertSelectedSnippet);
+    connect(m_addButton, &fluent::basicinput::Button::clicked, this, [this]()
+            {
+                showEditor(QString());
+            });
+    connect(m_editButton, &fluent::basicinput::Button::clicked, this, &SnippetManager::editSelectedSnippet);
+    connect(m_deleteButton, &fluent::basicinput::Button::clicked, this, &SnippetManager::deleteSelectedSnippet);
+    connect(m_listView, &QListView::doubleClicked, this, [this](const QModelIndex &)
+            {
+                insertSelectedSnippet();
+            });
+    connect(m_listView->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex &, const QModelIndex &)
+            {
+                updateActionState();
+            });
 
-    categoryCombo->addItems({"General", "C++", "Algorithms", "Data Structures"});
+    m_searchEdit->installEventFilter(this);
+    m_listView->installEventFilter(this);
+    m_listView->viewport()->installEventFilter(this);
+
+    updateActionState();
 }
 
-void SnippetManager::addSnippet(const QString &name, const QString &code, const QString &category)
+void SnippetManager::setThemeMode(ThemeMode mode)
 {
-    QString cat = category.isEmpty() ? "General" : category;
-    snippets[cat][name] = code;
-    saveSnippets();
-    refreshSnippetList();
+    m_themeMode = mode;
+    applyTheme();
 }
 
-void SnippetManager::removeSnippet(const QString &name)
+void SnippetManager::onThemeUpdated()
 {
-    for (auto it = snippets.begin(); it != snippets.end(); ++it)
+    applyTheme();
+}
+
+void SnippetManager::hideEvent(QHideEvent *event)
+{
+    if (m_categoryCombo)
     {
-        if (it.value().contains(name))
+        m_categoryCombo->hidePopup();
+    }
+    QDockWidget::hideEvent(event);
+}
+
+void SnippetManager::applyTheme()
+{
+    if (m_applyingTheme)
+    {
+        return;
+    }
+    m_applyingTheme = true;
+
+    QColor background;
+    QColor foreground;
+    if (m_themeMode == ThemeMode::Dark)
+    {
+        background = QColor(QStringLiteral("#252526"));
+        foreground = QColor(QStringLiteral("#CCCCCC"));
+    }
+    else if (m_themeMode == ThemeMode::EyeCare)
+    {
+        background = QColor(QStringLiteral("#F3E8C8"));
+        foreground = QColor(QStringLiteral("#3B3A32"));
+    }
+    else
+    {
+        background = QColor(QStringLiteral("#F3F3F3"));
+        foreground = QColor(QStringLiteral("#333333"));
+    }
+
+    QPalette panelPalette = palette();
+    panelPalette.setColor(QPalette::Window, background);
+    panelPalette.setColor(QPalette::WindowText, foreground);
+    panelPalette.setColor(QPalette::Base, background);
+    panelPalette.setColor(QPalette::Text, foreground);
+    setPalette(panelPalette);
+
+    if (m_root)
+    {
+        m_root->setAutoFillBackground(true);
+        m_root->setPalette(panelPalette);
+    }
+
+    applySnippetThemeOverrides(m_root, m_themeMode);
+    updateFluentSearchClearIcon(m_searchEdit);
+    QTimer::singleShot(0, this, [this]()
+    {
+        updateFluentSearchClearIcon(m_searchEdit);
+    });
+    if (m_listView && m_listView->viewport())
+    {
+        m_listView->viewport()->update();
+    }
+    update();
+    m_applyingTheme = false;
+}
+
+void SnippetManager::loadSnippets()
+{
+    m_snippets.clear();
+
+    QSettings settings("CompilerIDE", "Compiler IDE " + IDE_VERSION);
+    settings.beginGroup(QStringLiteral("Snippets2"));
+    const bool hasStoredFormat = settings.contains(QStringLiteral("items"));
+    const QString payload = settings.value(QStringLiteral("items")).toString();
+    settings.endGroup();
+
+    bool parsedStoredFormat = false;
+    if (hasStoredFormat)
+    {
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(payload.toUtf8(), &parseError);
+        if (parseError.error == QJsonParseError::NoError && document.isArray())
         {
-            it.value().remove(name);
-            break;
+            parsedStoredFormat = true;
+            const QJsonArray items = document.array();
+            for (const QJsonValue &value : items)
+            {
+                if (!value.isObject())
+                {
+                    continue;
+                }
+                const QJsonObject object = value.toObject();
+                SnippetRecord record;
+                record.id = object.value(QStringLiteral("id")).toString().trimmed();
+                record.name = object.value(QStringLiteral("name")).toString().trimmed();
+                record.category = snippetNormalizedCategory(object.value(QStringLiteral("category")).toString());
+                record.code = object.value(QStringLiteral("code")).toString();
+                if (record.name.isEmpty())
+                {
+                    continue;
+                }
+                m_snippets.append(record);
+            }
         }
     }
-    saveSnippets();
+
+    bool migrated = false;
+    if (!hasStoredFormat || !parsedStoredFormat)
+    {
+        migrated = loadLegacySnippets(settings);
+    }
+    if (m_snippets.isEmpty() && !parsedStoredFormat && !migrated)
+    {
+        seedDefaultSnippets();
+        migrated = true;
+    }
+
+    QSet<QString> knownIds;
+    for (SnippetRecord &record : m_snippets)
+    {
+        if (record.id.isEmpty() || knownIds.contains(record.id))
+        {
+            record.id = snippetNewId();
+        }
+        knownIds.insert(record.id);
+    }
+
+    if (!hasStoredFormat || !parsedStoredFormat || migrated)
+    {
+        saveSnippets();
+    }
+
+    rebuildCategoryCombo();
     refreshSnippetList();
+}
+
+bool SnippetManager::loadLegacySnippets(QSettings &settings)
+{
+    bool found = false;
+    settings.beginGroup(QStringLiteral("Snippets"));
+
+    const auto appendLegacyRecord = [this, &found](const QString &name, const QString &code, const QString &category)
+    {
+        const QString trimmedName = name.trimmed();
+        if (trimmedName.isEmpty())
+        {
+            return;
+        }
+        SnippetRecord record;
+        record.id = snippetNewId();
+        record.name = trimmedName;
+        record.category = snippetNormalizedCategory(category);
+        record.code = code;
+        m_snippets.append(record);
+        found = true;
+    };
+
+    const QStringList directKeys = settings.childKeys();
+    for (const QString &key : directKeys)
+    {
+        appendLegacyRecord(key, settings.value(key).toString(), QStringLiteral("General"));
+    }
+
+    const QStringList categories = settings.childGroups();
+    for (const QString &category : categories)
+    {
+        settings.beginGroup(category);
+        const QStringList keys = settings.childKeys();
+        for (const QString &key : keys)
+        {
+            appendLegacyRecord(key, settings.value(key).toString(), category);
+        }
+        settings.endGroup();
+    }
+
+    settings.endGroup();
+    return found;
+}
+
+void SnippetManager::seedDefaultSnippets()
+{
+    SnippetRecord helloWorld;
+    helloWorld.id = snippetNewId();
+    helloWorld.name = QStringLiteral("Hello World");
+    helloWorld.category = QStringLiteral("C++");
+    helloWorld.code = QStringLiteral("#include <iostream>\n\nusing namespace std;\n\nint main() {\n    cout << \"Hello, World!\" << endl;\n    return 0;\n}");
+    m_snippets.append(helloWorld);
+
+    SnippetRecord forLoop;
+    forLoop.id = snippetNewId();
+    forLoop.name = QStringLiteral("For Loop");
+    forLoop.category = QStringLiteral("C++");
+    forLoop.code = QStringLiteral("for (int i = 0; i < count; i++) {\n    // 你的代码在这里\n}");
+    m_snippets.append(forLoop);
+
+    SnippetRecord classTemplate;
+    classTemplate.id = snippetNewId();
+    classTemplate.name = QStringLiteral("Class Template");
+    classTemplate.category = QStringLiteral("C++");
+    classTemplate.code = QStringLiteral("class MyClass {\npublic:\n    MyClass();\n    ~MyClass();\n\nprivate:\n    // 私有成员\n};");
+    m_snippets.append(classTemplate);
+}
+
+void SnippetManager::saveSnippets()
+{
+    QJsonArray items;
+    for (const SnippetRecord &record : m_snippets)
+    {
+        QJsonObject object;
+        object.insert(QStringLiteral("id"), record.id);
+        object.insert(QStringLiteral("name"), record.name);
+        object.insert(QStringLiteral("category"), record.category);
+        object.insert(QStringLiteral("code"), record.code);
+        items.append(object);
+    }
+
+    QSettings settings("CompilerIDE", "Compiler IDE " + IDE_VERSION);
+    const QString serializedItems = QString::fromUtf8(
+        QJsonDocument(items).toJson(QJsonDocument::Compact));
+    settings.beginGroup(QStringLiteral("Snippets2"));
+    settings.setValue(QStringLiteral("version"), 2);
+    settings.setValue(QStringLiteral("items"), serializedItems);
+    settings.endGroup();
+    settings.sync();
+}
+
+QStringList SnippetManager::getCategories() const
+{
+    QStringList categories;
+    for (const SnippetRecord &record : m_snippets)
+    {
+        if (!categories.contains(record.category))
+        {
+            categories.append(record.category);
+        }
+    }
+    categories.sort(Qt::CaseInsensitive);
+    return categories;
+}
+
+QStringList SnippetManager::getSnippetsInCategory(const QString &category) const
+{
+    QStringList names;
+    const QString normalizedCategory = snippetNormalizedCategory(category);
+    for (const SnippetRecord &record : m_snippets)
+    {
+        if (record.category == normalizedCategory)
+        {
+            names.append(record.name);
+        }
+    }
+    names.sort(Qt::CaseInsensitive);
+    return names;
 }
 
 QString SnippetManager::getSnippet(const QString &name) const
 {
-    for (auto it = snippets.constBegin(); it != snippets.constEnd(); ++it)
+    const SnippetRecord *record = nullptr;
+    for (const SnippetRecord &candidate : m_snippets)
     {
-        if (it.value().contains(name))
+        if (candidate.name == name)
         {
-            return it.value().value(name);
+            record = &candidate;
+            break;
+        }
+    }
+    return record ? record->code : QString();
+}
+
+void SnippetManager::addSnippet(const QString &name, const QString &code, const QString &category)
+{
+    const QString trimmedName = name.trimmed();
+    if (trimmedName.isEmpty())
+    {
+        return;
+    }
+
+    const QString normalizedCategory = snippetNormalizedCategory(category);
+    QString snippetId;
+    for (SnippetRecord &record : m_snippets)
+    {
+        if (record.name == trimmedName && record.category == normalizedCategory)
+        {
+            record.code = code;
+            snippetId = record.id;
+            break;
+        }
+    }
+
+    if (snippetId.isEmpty())
+    {
+        SnippetRecord record;
+        record.id = snippetNewId();
+        record.name = trimmedName;
+        record.category = normalizedCategory;
+        record.code = code;
+        m_snippets.append(record);
+        snippetId = record.id;
+    }
+
+    saveSnippets();
+    rebuildCategoryCombo();
+    refreshSnippetList();
+    selectSnippet(snippetId);
+}
+
+void SnippetManager::removeSnippet(const QString &name)
+{
+    for (int index = 0; index < m_snippets.size(); ++index)
+    {
+        if (m_snippets.at(index).name == name)
+        {
+            m_snippets.removeAt(index);
+            saveSnippets();
+            rebuildCategoryCombo();
+            refreshSnippetList();
+            return;
+        }
+    }
+}
+
+void SnippetManager::rebuildCategoryCombo()
+{
+    if (!m_categoryCombo)
+    {
+        return;
+    }
+
+    const QString selectedCategory = m_categoryCombo->currentData().toString();
+    const QStringList categories = getCategories();
+    const QSignalBlocker blocker(m_categoryCombo);
+    m_categoryCombo->clear();
+    m_categoryCombo->addItem(tr("全部类别"), QString());
+    for (const QString &category : categories)
+    {
+        m_categoryCombo->addItem(category, category);
+    }
+    int selectedIndex = m_categoryCombo->findData(selectedCategory);
+    if (selectedIndex < 0)
+    {
+        selectedIndex = 0;
+    }
+    m_categoryCombo->setCurrentIndex(selectedIndex);
+}
+
+void SnippetManager::refreshSnippetList()
+{
+    if (!m_model || !m_listView || !m_searchEdit || !m_categoryCombo)
+    {
+        return;
+    }
+
+    const QString previousId = currentSnippetId();
+    const QString filterCategory = m_categoryCombo->currentData().toString();
+    const QString searchText = m_searchEdit->text().trimmed();
+
+    QList<const SnippetRecord *> matches;
+    for (const SnippetRecord &record : m_snippets)
+    {
+        if (!filterCategory.isEmpty() && record.category != filterCategory)
+        {
+            continue;
+        }
+        if (!searchText.isEmpty() &&
+            !record.name.contains(searchText, Qt::CaseInsensitive) &&
+            !record.code.contains(searchText, Qt::CaseInsensitive) &&
+            !record.category.contains(searchText, Qt::CaseInsensitive))
+        {
+            continue;
+        }
+        matches.append(&record);
+    }
+
+    std::sort(matches.begin(), matches.end(), [](const SnippetRecord *left, const SnippetRecord *right)
+    {
+        const int categoryCompare = QString::compare(left->category, right->category, Qt::CaseInsensitive);
+        if (categoryCompare != 0)
+        {
+            return categoryCompare < 0;
+        }
+        const int nameCompare = QString::compare(left->name, right->name, Qt::CaseInsensitive);
+        if (nameCompare != 0)
+        {
+            return nameCompare < 0;
+        }
+        return QString::compare(left->id, right->id, Qt::CaseSensitive) < 0;
+    });
+
+    m_model->clear();
+    for (const SnippetRecord *record : matches)
+    {
+        auto *item = new QStandardItem(record->name);
+        item->setEditable(false);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        item->setData(record->id, SnippetIdRole);
+        item->setData(record->category, SnippetCategoryRole);
+        const int lineCount = record->code.count(QLatin1Char('\n')) + 1;
+        item->setToolTip(tr("%1 · %2 行").arg(record->category).arg(lineCount));
+        m_model->appendRow(item);
+    }
+
+    if (m_snippets.isEmpty())
+    {
+        m_listView->setPlaceholderText(tr("暂无代码片段，点击“新建”添加"));
+    }
+    else if (!searchText.isEmpty())
+    {
+        m_listView->setPlaceholderText(tr("没有找到匹配的代码片段"));
+    }
+    else if (!filterCategory.isEmpty())
+    {
+        m_listView->setPlaceholderText(tr("此类别下暂无代码片段"));
+    }
+    else
+    {
+        m_listView->setPlaceholderText(tr("暂无代码片段"));
+    }
+
+    QModelIndex target;
+    if (!previousId.isEmpty())
+    {
+        for (int row = 0; row < m_model->rowCount(); ++row)
+        {
+            const QModelIndex candidate = m_model->index(row, 0);
+            if (candidate.data(SnippetIdRole).toString() == previousId)
+            {
+                target = candidate;
+                break;
+            }
+        }
+    }
+    if (!target.isValid() && m_model->rowCount() > 0)
+    {
+        target = m_model->index(0, 0);
+    }
+
+    if (target.isValid())
+    {
+        m_listView->setCurrentIndex(target);
+        m_listView->scrollTo(target, QAbstractItemView::EnsureVisible);
+    }
+    else
+    {
+        m_listView->clearSelection();
+        m_listView->setCurrentIndex(QModelIndex());
+    }
+
+    updateActionState();
+    updateCountLabel();
+}
+
+void SnippetManager::updateActionState()
+{
+    const bool hasSelection = selectedIndex().isValid();
+    if (m_insertButton)
+    {
+        m_insertButton->setEnabled(hasSelection);
+    }
+    if (m_editButton)
+    {
+        m_editButton->setEnabled(hasSelection);
+    }
+    if (m_deleteButton)
+    {
+        m_deleteButton->setEnabled(hasSelection);
+    }
+}
+
+void SnippetManager::updateCountLabel()
+{
+    if (!m_countLabel)
+    {
+        return;
+    }
+
+    const int total = m_snippets.size();
+    const int shown = m_model ? m_model->rowCount() : 0;
+    if (total == 0)
+    {
+        m_countLabel->setText(tr("0 个片段"));
+    }
+    else if (shown == total)
+    {
+        m_countLabel->setText(tr("共 %1 个片段").arg(total));
+    }
+    else
+    {
+        m_countLabel->setText(tr("%1 / %2 个片段").arg(shown).arg(total));
+    }
+}
+
+QModelIndex SnippetManager::selectedIndex() const
+{
+    if (!m_listView)
+    {
+        return QModelIndex();
+    }
+    if (QItemSelectionModel *selectionModel = m_listView->selectionModel())
+    {
+        const QModelIndexList selectedIndexes = selectionModel->selectedIndexes();
+        if (!selectedIndexes.isEmpty())
+        {
+            return selectedIndexes.first();
+        }
+    }
+    return m_listView->currentIndex();
+}
+
+QString SnippetManager::currentSnippetId() const
+{
+    const QModelIndex index = selectedIndex();
+    return index.isValid() ? index.data(SnippetIdRole).toString() : QString();
+}
+
+const SnippetManager::SnippetRecord *SnippetManager::selectedRecord() const
+{
+    const QModelIndex index = selectedIndex();
+    if (!index.isValid())
+    {
+        return nullptr;
+    }
+    return snippetById(index.data(SnippetIdRole).toString());
+}
+
+const SnippetManager::SnippetRecord *SnippetManager::snippetById(const QString &id) const
+{
+    for (const SnippetRecord &record : m_snippets)
+    {
+        if (record.id == id)
+        {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+int SnippetManager::indexOfSnippet(const QString &id) const
+{
+    for (int index = 0; index < m_snippets.size(); ++index)
+    {
+        if (m_snippets.at(index).id == id)
+        {
+            return index;
+        }
+    }
+    return -1;
+}
+
+void SnippetManager::selectSnippet(const QString &id)
+{
+    if (!m_model || !m_listView || id.isEmpty())
+    {
+        return;
+    }
+    for (int row = 0; row < m_model->rowCount(); ++row)
+    {
+        const QModelIndex index = m_model->index(row, 0);
+        if (index.data(SnippetIdRole).toString() == id)
+        {
+            if (QItemSelectionModel *selectionModel = m_listView->selectionModel())
+            {
+                selectionModel->setCurrentIndex(index,
+                                               QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            }
+            else
+            {
+                m_listView->setCurrentIndex(index);
+            }
+            m_listView->scrollTo(index, QAbstractItemView::EnsureVisible);
+            break;
+        }
+    }
+    updateActionState();
+}
+
+QString SnippetManager::validateSnippet(const QString &name, const QString &category, const QString &code,
+                                        const QString &editingId) const
+{
+    if (name.isEmpty())
+    {
+        return tr("请输入片段名称。");
+    }
+    if (name.size() > 60)
+    {
+        return tr("片段名称不能超过 60 个字符。");
+    }
+    if (category.size() > 40)
+    {
+        return tr("类别名称不能超过 40 个字符。");
+    }
+    if (code.trimmed().isEmpty())
+    {
+        return tr("代码内容不能为空。");
+    }
+
+    for (const SnippetRecord &record : m_snippets)
+    {
+        if (!editingId.isEmpty() && record.id == editingId)
+        {
+            continue;
+        }
+        if (record.category.compare(category, Qt::CaseInsensitive) == 0 &&
+            record.name.compare(name, Qt::CaseInsensitive) == 0)
+        {
+            return tr("“%1”类别下已存在同名片段。").arg(category);
         }
     }
     return QString();
 }
 
-QStringList SnippetManager::getCategories() const
+void SnippetManager::showEditor(const QString &id)
 {
-    return snippets.keys();
+    if (m_categoryCombo)
+    {
+        m_categoryCombo->hidePopup();
+    }
+
+    const SnippetRecord *existing = snippetById(id);
+    const bool editing = existing != nullptr;
+
+    SnippetEditorDialog dialog(m_themeMode, getCategories(), this);
+    dialog.setEditing(editing);
+
+    QString defaultCategory = m_categoryCombo->currentData().toString();
+    if (defaultCategory.isEmpty())
+    {
+        const QStringList categories = getCategories();
+        defaultCategory = categories.isEmpty() ? QStringLiteral("General") : categories.first();
+    }
+
+    if (editing)
+    {
+        dialog.setSnippet(existing->name, existing->category, existing->code);
+    }
+    else
+    {
+        dialog.setSnippet(QString(), defaultCategory, QString());
+    }
+
+    QString resultId = id;
+    bool saved = false;
+    connect(&dialog, &SnippetEditorDialog::saveRequested, &dialog, [&]()
+    {
+        const QString name = dialog.snippetName();
+        const QString category = dialog.snippetCategory();
+        const QString code = dialog.snippetCode();
+        const QString error = validateSnippet(name, category, code, id);
+        if (!error.isEmpty())
+        {
+            dialog.setError(error);
+            if (code.trimmed().isEmpty() && !name.isEmpty())
+            {
+                dialog.focusCode();
+            }
+            else
+            {
+                dialog.focusName();
+            }
+            return;
+        }
+
+        if (editing)
+        {
+            for (SnippetRecord &record : m_snippets)
+            {
+                if (record.id == id)
+                {
+                    record.name = name;
+                    record.category = category;
+                    record.code = code;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            SnippetRecord record;
+            record.id = snippetNewId();
+            record.name = name;
+            record.category = category;
+            record.code = code;
+            m_snippets.append(record);
+            resultId = record.id;
+        }
+
+        saved = true;
+        dialog.accept();
+    });
+
+    if (dialog.exec() != QDialog::Accepted || !saved)
+    {
+        return;
+    }
+
+    const QString savedCategory = dialog.snippetCategory();
+    saveSnippets();
+    rebuildCategoryCombo();
+    const QString activeFilter = m_categoryCombo->currentData().toString();
+    if (!activeFilter.isEmpty() && activeFilter != savedCategory)
+    {
+        const QSignalBlocker blocker(m_categoryCombo);
+        m_categoryCombo->setCurrentIndex(0);
+    }
+    refreshSnippetList();
+    selectSnippet(resultId);
 }
 
-QStringList SnippetManager::getSnippetsInCategory(const QString &category) const
+void SnippetManager::insertSelectedSnippet()
 {
-    if (snippets.contains(category))
+    if (m_categoryCombo)
     {
-        return snippets[category].keys();
+        m_categoryCombo->hidePopup();
     }
-    return QStringList();
+
+    const SnippetRecord *record = selectedRecord();
+    if (!record)
+    {
+        return;
+    }
+    emit snippetInserted(record->code);
 }
 
 void SnippetManager::insertSnippet(const QString &name)
 {
-    QString code = getSnippet(name);
-    if (!code.isEmpty())
+    const SnippetRecord *record = nullptr;
+    for (const SnippetRecord &candidate : m_snippets)
     {
-        emit snippetInserted(code);
-    }
-}
-
-void SnippetManager::onSnippetDoubleClicked(QListWidgetItem *item)
-{
-    if (item)
-    {
-        insertSnippet(item->text());
-    }
-}
-
-void SnippetManager::onAddSnippetClicked()
-{
-    bool ok;
-    QString name = QInputDialog::getText(this, tr("添加代码片段"),
-                                         tr("片段名称:"), QLineEdit::Normal, "", &ok);
-    if (ok && !name.isEmpty())
-    {
-        QString code = QInputDialog::getMultiLineText(this, tr("添加代码片段"),
-                                                      tr("代码内容:"), "", &ok);
-        if (ok && !code.isEmpty())
+        if (candidate.name == name)
         {
-            QString category = categoryCombo->currentText();
-            addSnippet(name, code, category);
+            record = &candidate;
+            break;
         }
     }
+    if (record && !record->code.isEmpty())
+    {
+        emit snippetInserted(record->code);
+    }
 }
 
-void SnippetManager::onEditSnippetClicked()
+void SnippetManager::editSelectedSnippet()
 {
-    QListWidgetItem *item = snippetList->currentItem();
-    if (!item)
+    const SnippetRecord *record = selectedRecord();
+    if (!record)
     {
         return;
     }
+    showEditor(record->id);
+}
 
-    QString oldName = item->text();
-    QString oldCode = getSnippet(oldName);
+bool SnippetManager::confirmDelete(const QString &name)
+{
+    fluent::dialogs_flyouts::ContentDialog dialog(this);
+    dialog.setTitle(tr("删除代码片段"));
+    dialog.setPrimaryButtonText(tr("删除"));
+    dialog.setCloseButtonText(tr("取消"));
+    dialog.setDefaultButton(fluent::dialogs_flyouts::ContentDialog::Close);
 
-    bool ok;
-    QString newName = QInputDialog::getText(this, tr("编辑代码片段"),
-                                            tr("片段名称:"), QLineEdit::Normal, oldName, &ok);
-    if (ok && !newName.isEmpty())
+    QWidget *content = new QWidget;
+    QVBoxLayout *contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(0);
+
+    auto *messageLabel = new fluent::textfields::Label(
+        tr("确定要删除“%1”吗？此操作无法撤销。").arg(name), content);
+    messageLabel->setWordWrap(true);
+    messageLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+    contentLayout->addWidget(messageLabel);
+    content->setMinimumWidth(360);
+
+    dialog.setContent(content);
+    applySnippetThemeOverrides(&dialog, m_themeMode);
+
+    const QList<fluent::basicinput::Button *> dialogButtons =
+        dialog.findChildren<fluent::basicinput::Button *>();
+    for (fluent::basicinput::Button *button : dialogButtons)
     {
-        QString newCode = QInputDialog::getMultiLineText(this, tr("编辑代码片段"),
-                                                         tr("代码内容:"), oldCode, &ok);
-        if (ok)
+        button->setAutoDefault(false);
+        button->setDefault(false);
+        button->setCriticalOnHover(false);
+        if (button->text() == tr("删除"))
         {
-            removeSnippet(oldName);
-            QString category = categoryCombo->currentText();
-            addSnippet(newName, newCode, category);
+            button->setFluentStyle(fluent::basicinput::Button::Accent);
         }
-    }
-}
-
-void SnippetManager::onDeleteSnippetClicked()
-{
-    QListWidgetItem *item = snippetList->currentItem();
-    if (!item)
-    {
-        return;
-    }
-
-    QString name = item->text();
-    QMessageBox::StandardButton reply = QMessageBox::question(
-        this, tr("确认删除"), tr("确定要删除代码片段\"%1\"吗?").arg(name));
-
-    if (reply == QMessageBox::Yes)
-    {
-        removeSnippet(name);
-    }
-}
-
-void SnippetManager::onCategoryChanged(const QString &category)
-{
-    Q_UNUSED(category)
-    refreshSnippetList();
-}
-
-void SnippetManager::loadSnippets()
-{
-    QSettings settings("CompilerIDE", "Compiler IDE " + IDE_VERSION);
-    settings.beginGroup("Snippets");
-
-    QStringList categories = settings.childGroups();
-    for (const QString &category : categories)
-    {
-        settings.beginGroup(category);
-        QStringList keys = settings.childKeys();
-        for (const QString &key : keys)
+        else
         {
-            snippets[category][key] = settings.value(key).toString();
-        }
-        settings.endGroup();
-    }
-    settings.endGroup();
-
-    if (snippets.isEmpty())
-    {
-        addSnippet("Hello World",
-                   "#include <iostream>\n\n"
-                   "using namespace std;\n\n"
-                   "int main() {\n"
-                   "    cout << \"Hello, World!\" << endl;\n"
-                   "    return 0;\n"
-                   "}",
-                   "C++");
-
-        addSnippet("For Loop",
-                   "for (int i = 0; i < count; i++) {\n"
-                   "    // 你的代码在这里\n"
-                   "}",
-                   "C++");
-
-        addSnippet("Class Template",
-                   "class MyClass {\n"
-                   "public:\n"
-                   "    MyClass();\n"
-                   "    ~MyClass();\n"
-                   "    \n"
-                   "private:\n"
-                   "    // 私有成员\n"
-                   "};",
-                   "C++");
-    }
-
-    refreshSnippetList();
-}
-
-void SnippetManager::saveSnippets()
-{
-    QSettings settings("CompilerIDE", "Compiler IDE " + IDE_VERSION);
-    settings.beginGroup("Snippets");
-    settings.remove("");
-
-    for (auto catIt = snippets.begin(); catIt != snippets.end(); ++catIt)
-    {
-        settings.beginGroup(catIt.key());
-        for (auto snippetIt = catIt.value().begin(); snippetIt != catIt.value().end(); ++snippetIt)
-        {
-            settings.setValue(snippetIt.key(), snippetIt.value());
-        }
-        settings.endGroup();
-    }
-    settings.endGroup();
-}
-
-void SnippetManager::refreshSnippetList()
-{
-    snippetList->clear();
-
-    QString category = categoryCombo->currentText();
-    QString searchText = searchEdit->text().toLower();
-
-    if (snippets.contains(category))
-    {
-        const QMap<QString, QString> &categorySnippets = snippets[category];
-        for (auto it = categorySnippets.begin(); it != categorySnippets.end(); ++it)
-        {
-            if (searchText.isEmpty() || it.key().toLower().contains(searchText))
+            button->setFluentStyle(fluent::basicinput::Button::Standard);
+            if (button->text() == tr("取消"))
             {
-                snippetList->addItem(it.key());
+                button->setFocusPolicy(Qt::StrongFocus);
+                button->setDefault(true);
+                button->setFocus(Qt::OtherFocusReason);
+                const QPointer<fluent::basicinput::Button> cancelButton(button);
+                QTimer::singleShot(0, &dialog, [cancelButton]()
+                {
+                    if (cancelButton && cancelButton->isVisible())
+                    {
+                        cancelButton->setFocus(Qt::OtherFocusReason);
+                    }
+                });
             }
         }
     }
+
+    return dialog.exec() == fluent::dialogs_flyouts::ContentDialog::ResultPrimary;
 }
 
-class ProjectTreeView : public QTreeView
+void SnippetManager::deleteSelectedSnippet()
+{
+    if (m_categoryCombo)
+    {
+        m_categoryCombo->hidePopup();
+    }
+
+    const SnippetRecord *record = selectedRecord();
+    if (!record)
+    {
+        return;
+    }
+
+    const QString id = record->id;
+    const QString name = record->name;
+
+    QString nextId;
+    const QModelIndex current = selectedIndex();
+    if (current.isValid())
+    {
+        const int row = current.row();
+        if (row + 1 < m_model->rowCount())
+        {
+            nextId = m_model->index(row + 1, 0).data(SnippetIdRole).toString();
+        }
+        else if (row > 0)
+        {
+            nextId = m_model->index(row - 1, 0).data(SnippetIdRole).toString();
+        }
+    }
+
+    if (!confirmDelete(name))
+    {
+        return;
+    }
+
+    const int index = indexOfSnippet(id);
+    if (index < 0)
+    {
+        return;
+    }
+
+    m_snippets.removeAt(index);
+    saveSnippets();
+    rebuildCategoryCombo();
+    refreshSnippetList();
+    if (!nextId.isEmpty())
+    {
+        selectSnippet(nextId);
+    }
+}
+
+bool SnippetManager::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::KeyPress)
+    {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (watched == m_searchEdit)
+        {
+            if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter ||
+                keyEvent->key() == Qt::Key_Down)
+            {
+                if (m_model && m_model->rowCount() > 0)
+                {
+                    if (!m_listView->currentIndex().isValid())
+                    {
+                        m_listView->setCurrentIndex(m_model->index(0, 0));
+                    }
+                    m_listView->setFocus(Qt::ShortcutFocusReason);
+                }
+                return true;
+            }
+            if (keyEvent->key() == Qt::Key_Escape && !m_searchEdit->text().isEmpty())
+            {
+                m_searchEdit->clear();
+                return true;
+            }
+        }
+
+        if (watched == m_listView || (m_listView && watched == m_listView->viewport()))
+        {
+            if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter)
+            {
+                insertSelectedSnippet();
+                return true;
+            }
+            if (keyEvent->key() == Qt::Key_Delete)
+            {
+                deleteSelectedSnippet();
+                return true;
+            }
+            if (keyEvent->key() == Qt::Key_F2)
+            {
+                editSelectedSnippet();
+                return true;
+            }
+        }
+    }
+
+    return QDockWidget::eventFilter(watched, event);
+}
+
+namespace
+{
+void addIDEFluentToolAction(QToolBar *bar, QAction *action);
+}
+
+void styleIDEFluentScrollBars(QAbstractScrollArea *area);
+
+class ProjectTreeView : public QTreeView, public fluent::FluentElement
 {
 public:
     explicit ProjectTreeView(QWidget *parent = nullptr)
@@ -14916,6 +18539,25 @@ public:
         header()->resizeSection(0, 200);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         setTextElideMode(Qt::ElideNone);
+        setMouseTracking(true);
+        styleIDEFluentScrollBars(this);
+        onThemeUpdated();
+    }
+
+    void onThemeUpdated() override
+    {
+        const auto &colors = themeColorsRef();
+        setFont(Typography::fontStyle(Typography::FontRole::Body).toQFont());
+        header()->setFont(Typography::fontStyle(Typography::FontRole::BodyStrong).toQFont());
+        setStyleSheet(QStringLiteral(
+            "QTreeView { background: palette(base); color: %1; border: none; outline: 0; }"
+            "QTreeView::item { min-height: 26px; padding-left: 3px; padding-right: 5px; }"
+            "QTreeView::item:hover:!selected { background: palette(alternate-base); }"
+            "QTreeView::item:selected { background: palette(highlight); color: palette(highlighted-text); }"
+            "QTreeView QHeaderView::section { background: palette(window); color: %1;"
+            " padding: 5px 7px; border: none; border-bottom: 1px solid palette(mid); }")
+            .arg(colors.textPrimary.name()));
+        viewport()->update();
     }
 
     void scheduleAdjustNameColumn()
@@ -14957,6 +18599,39 @@ public:
     }
 
 protected:
+    void drawBranches(QPainter *painter, const QRect &rect, const QModelIndex &index) const override
+    {
+        if (!index.isValid() || !model() || !model()->hasChildren(index) || rect.width() < indentation())
+        {
+            return;
+        }
+        const bool rtl = layoutDirection() == Qt::RightToLeft;
+        const qreal centerX = rtl ? rect.left() + indentation() / 2.0
+                                  : rect.right() + 1 - indentation() / 2.0;
+        const qreal centerY = rect.center().y();
+        const bool selected = selectionModel() && selectionModel()->isSelected(index);
+        const QColor color = selected ? palette().color(QPalette::HighlightedText) : themeColorsRef().textPrimary;
+        QPainterPath arrow;
+        if (isExpanded(index))
+        {
+            arrow.moveTo(centerX - 4, centerY - 2);
+            arrow.lineTo(centerX, centerY + 2);
+            arrow.lineTo(centerX + 4, centerY - 2);
+        }
+        else
+        {
+            const qreal direction = rtl ? -1.0 : 1.0;
+            arrow.moveTo(centerX - 2 * direction, centerY - 4);
+            arrow.lineTo(centerX + 2 * direction, centerY);
+            arrow.lineTo(centerX - 2 * direction, centerY + 4);
+        }
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->drawPath(arrow);
+        painter->restore();
+    }
+
     void showEvent(QShowEvent *event) override
     {
         QTreeView::showEvent(event);
@@ -14984,6 +18659,7 @@ public:
         return currentPath;
     }
     void refresh();
+    void setTheme(ThemeMode mode);
 
 signals:
     void fileSelected(const QString &filePath);
@@ -15028,9 +18704,9 @@ ProjectManager::ProjectManager(QWidget *parent)
     toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
 
     createActions();
-    toolbar->addAction(newFolderAction);
-    toolbar->addAction(deleteAction);
-    toolbar->addAction(refreshAction);
+    addIDEFluentToolAction(toolbar, newFolderAction);
+    addIDEFluentToolAction(toolbar, deleteAction);
+    addIDEFluentToolAction(toolbar, refreshAction);
 
     model = new QFileSystemModel(this);
     model->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::AllDirs);
@@ -15069,9 +18745,10 @@ header->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     header->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     header->setMinimumSectionSize(80);
 
-    QWidget *titleWidget = new QWidget(this);
+    auto *titleWidget = new fluent::layout::Card(this);
+    titleWidget->setAppearance(fluent::layout::Card::Layer);
     QHBoxLayout *titleLayout = new QHBoxLayout(titleWidget);
-    titleLayout->setContentsMargins(5, 2, 5, 2);
+    titleLayout->setContentsMargins(6, 3, 6, 3);
     titleLayout->addStretch();
     titleLayout->addWidget(toolbar);
     setTitleBarWidget(titleWidget);
@@ -15107,6 +18784,12 @@ header->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     connect(refreshShortcut, &QShortcut::activated, this, &ProjectManager::refresh);
 
     setRootPath("");
+}
+
+void ProjectManager::setTheme(ThemeMode mode)
+{
+    applySnippetThemeOverrides(this, mode);
+    static_cast<ProjectTreeView *>(treeView)->onThemeUpdated();
 }
 
 void ProjectManager::createActions()
@@ -15609,7 +19292,9 @@ sample.startsWith("OggS") ||
 void ProjectManager::showContextMenu(const QPoint &point)
 {
     QModelIndex index = treeView->indexAt(point);
-    QMenu menu;
+    fluent::menus_toolbars::FluentMenu menu(QString(), treeView);
+    const auto mode = static_cast<ThemeMode>(qApp->property("compilerIDECurrentTheme").toInt());
+    applySnippetThemeOverrides(&menu, mode);
 
     if (index.isValid())
     {
@@ -15816,6 +19501,8 @@ void ProjectManager::copyRelativePath()
     QApplication::clipboard()->setText(relativePath);
 }
 
+static QMessageBox::StandardButton confirmMarkdownSave(QWidget *parent, const QString &message);
+
 class CompetitionModeDialog : public QDialog
 {
     Q_OBJECT
@@ -15835,10 +19522,6 @@ public:
     bool disableCodeCompletion() const
     {
         return codeCompletionCheck->isChecked();
-    }
-    bool disableAISuggestions() const
-    {
-        return aiSuggestionsCheck->isChecked();
     }
     bool disableAutoBrackets() const
     {
@@ -15869,6 +19552,19 @@ public:
         return projectManagerCheck->isChecked();
     }
 
+    QStringList disabledExtraFeatures() const
+    {
+        QStringList result;
+        for (auto it = extraFeatureChecks.cbegin(); it != extraFeatureChecks.cend(); ++it)
+        {
+            if (it.value()->isChecked())
+            {
+                result.append(it.key());
+            }
+        }
+        return result;
+    }
+
 private slots:
     void updateTimerPreview();
 
@@ -15881,7 +19577,6 @@ private:
     QLabel *timerPreview;
 
     QCheckBox *codeCompletionCheck;
-    QCheckBox *aiSuggestionsCheck;
     QCheckBox *autoBracketsCheck;
     QCheckBox *autoQuotesCheck;
     QCheckBox *autoIndentCheck;
@@ -15889,6 +19584,7 @@ private:
     QCheckBox *snippetsCheck;
     QCheckBox *diagnosticsCheck;
     QCheckBox *projectManagerCheck;
+    QMap<QString, QCheckBox *> extraFeatureChecks;
 };
 
 CompetitionModeDialog::CompetitionModeDialog(QWidget *parent)
@@ -15962,18 +19658,14 @@ void CompetitionModeDialog::setupUI()
     QVBoxLayout *editorFeaturesLayout = new QVBoxLayout(editorFeaturesGroup);
 
     codeCompletionCheck = new QCheckBox(tr("禁用代码补全（必须禁用）"));
-    aiSuggestionsCheck = new QCheckBox(tr("禁用 DeepSeek AI 助手（必须禁用）"));
     autoBracketsCheck = new QCheckBox(tr("禁用自动括号补全"));
     autoQuotesCheck = new QCheckBox(tr("禁用自动引号补全"));
     autoIndentCheck = new QCheckBox(tr("禁用自动缩进"));
 
     codeCompletionCheck->setChecked(true);
-    aiSuggestionsCheck->setChecked(true);
     codeCompletionCheck->setEnabled(false);
-    aiSuggestionsCheck->setEnabled(false);
 
     editorFeaturesLayout->addWidget(codeCompletionCheck);
-    editorFeaturesLayout->addWidget(aiSuggestionsCheck);
     editorFeaturesLayout->addWidget(autoBracketsCheck);
     editorFeaturesLayout->addWidget(autoQuotesCheck);
     editorFeaturesLayout->addWidget(autoIndentCheck);
@@ -15996,7 +19688,26 @@ void CompetitionModeDialog::setupUI()
     ideFeaturesLayout->addWidget(diagnosticsCheck);
     ideFeaturesLayout->addWidget(projectManagerCheck);
 
-    QLabel *infoLabel = new QLabel(tr("注意：代码补全和AI建议在竞赛模式下必须禁用，其他功能可根据需要选择。"));
+    const QStringList extraFeatures = {
+        tr("文件浏览器"),
+        tr("符号浏览器"),
+        tr("大纲视图"),
+        tr("对拍器"),
+        tr("洛谷题目爬取器"),
+        tr("数据评测器"),
+        tr("交互题检查"),
+        tr("计算器")};
+    for (const QString &feature : extraFeatures)
+    {
+        QCheckBox *check = new QCheckBox(tr("禁用%1").arg(feature), ideFeaturesGroup);
+        extraFeatureChecks.insert(feature, check);
+        ideFeaturesLayout->addWidget(check);
+    }
+    QLabel *restrictionLabel = new QLabel(tr("竞赛模式同时禁用代码美化和格式化。"), ideFeaturesGroup);
+    restrictionLabel->setWordWrap(true);
+    ideFeaturesLayout->addWidget(restrictionLabel);
+
+    QLabel *infoLabel = new QLabel(tr("注意：代码补全在竞赛模式下必须禁用，其他功能可根据需要选择。"));
     infoLabel->setWordWrap(true);
     infoLabel->setStyleSheet("QLabel { color: #F18F01; background: #FFF9E6; padding: 8px; border-radius: 4px; }");
 
@@ -16041,6 +19752,115 @@ void CompetitionModeDialog::updateTimerPreview()
     }
 }
 
+QString ideFluentScrollBarStyle()
+{
+    return QStringLiteral(
+        "QScrollBar:vertical { width: 13px; margin: 0; background: transparent; }"
+        "QScrollBar:horizontal { height: 13px; margin: 0; background: transparent; }"
+        "QScrollBar::handle:vertical { min-height: 28px; margin: 2px 4px; border-radius: 2px; background: palette(mid); }"
+        "QScrollBar::handle:horizontal { min-width: 28px; margin: 4px 2px; border-radius: 2px; background: palette(mid); }"
+        "QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed { margin: 2px; border-radius: 4px; background: palette(dark); }"
+        "QScrollBar::handle:horizontal:hover, QScrollBar::handle:horizontal:pressed { margin: 2px; border-radius: 4px; background: palette(dark); }"
+        "QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; }"
+        "QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }");
+}
+
+void styleIDEFluentScrollBars(QAbstractScrollArea *area)
+{
+    const QString style = ideFluentScrollBarStyle();
+    area->verticalScrollBar()->setStyleSheet(style);
+    area->horizontalScrollBar()->setStyleSheet(style);
+}
+
+QWidget *createIDEFluentLog(QWidget *parent, QTextEdit *&editor)
+{
+    auto *field = new fluent::textfields::TextEdit(parent);
+    field->setAutoResizeEnabled(false);
+    field->setFrameVisible(true);
+    field->setReadOnly(true);
+    field->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    editor = field->findChild<QTextEdit *>();
+    QWidget *widget = field;
+    if (!editor)
+    {
+        field->deleteLater();
+        editor = new QTextEdit(parent);
+        widget = editor;
+    }
+    editor->setReadOnly(true);
+    editor->setAcceptRichText(false);
+    editor->setLineWrapMode(QTextEdit::NoWrap);
+    styleIDEFluentScrollBars(editor);
+    return widget;
+}
+
+QTextBlockFormat ideOutputBlockFormat()
+{
+    QTextBlockFormat format;
+    format.setTopMargin(0);
+    format.setBottomMargin(0);
+    format.setLineHeight(3, QTextBlockFormat::LineDistanceHeight);
+    return format;
+}
+
+void compactIDEOutputBlocks(QTextEdit *editor)
+{
+    QTextCursor cursor(editor->document());
+    cursor.select(QTextCursor::Document);
+    cursor.mergeBlockFormat(ideOutputBlockFormat());
+}
+
+void appendIDEOutputLine(QTextEdit *editor, const QString &text,
+                         const QTextCharFormat &format = QTextCharFormat())
+{
+    QScrollBar *scrollBar = editor->verticalScrollBar();
+    const bool follow = scrollBar->value() == scrollBar->maximum();
+    QTextCursor cursor(editor->document());
+    cursor.movePosition(QTextCursor::End);
+    if (cursor.block().length() > 1)
+    {
+        cursor.insertBlock(ideOutputBlockFormat(), format);
+    }
+    else
+    {
+        cursor.mergeBlockFormat(ideOutputBlockFormat());
+    }
+    cursor.beginEditBlock();
+    cursor.insertText(text, format);
+    if (!text.endsWith(QLatin1Char('\n')))
+    {
+        cursor.insertBlock(ideOutputBlockFormat(), QTextCharFormat());
+    }
+    cursor.endEditBlock();
+    if (follow)
+    {
+        scrollBar->setValue(scrollBar->maximum());
+    }
+}
+
+class IDEFluentErrorTable final : public QTableWidget, public fluent::FluentElement
+{
+public:
+    explicit IDEFluentErrorTable(QWidget *parent)
+        : QTableWidget(parent)
+    {
+        styleIDEFluentScrollBars(this);
+        onThemeUpdated();
+    }
+
+    void onThemeUpdated() override
+    {
+        const auto &colors = themeColorsRef();
+        setFont(Typography::fontStyle(Typography::FontRole::Body).toQFont());
+        horizontalHeader()->setFont(Typography::fontStyle(Typography::FontRole::BodyStrong).toQFont());
+        horizontalHeader()->setStyleSheet(QStringLiteral(
+            "QHeaderView::section { background: palette(window); color: %1;"
+            " padding: 6px 9px; border: none; border-bottom: 1px solid %2; }")
+            .arg(colors.textPrimary.name(), palette().color(QPalette::Mid).name()));
+        viewport()->update();
+    }
+};
+
 class UpdateDownloadWorker : public QThread
 {
     Q_OBJECT
@@ -16063,6 +19883,42 @@ public:
           m_filePath(filePath),
           m_validator(validator)
     {
+    }
+
+    qint64 startOffset() const
+    {
+        return m_start;
+    }
+
+    int partIndex() const
+    {
+        return m_index;
+    }
+
+    qint64 remainingBytes() const
+    {
+        QMutexLocker locker(&m_rangeMutex);
+        return m_end - m_start + 1 - m_received;
+    }
+
+    bool splitRemaining(qint64 minimumHalf, qint64 &start, qint64 &end)
+    {
+        QMutexLocker locker(&m_rangeMutex);
+        const qint64 remaining = m_end - m_start + 1 - m_received;
+        if (remaining / 2 < minimumHalf)
+        {
+            return false;
+        }
+        end = m_end;
+        start = end - remaining / 2 + 1;
+        m_end = start - 1;
+        return true;
+    }
+
+    qint64 endOffset() const
+    {
+        QMutexLocker locker(&m_rangeMutex);
+        return m_end;
     }
 
     bool succeeded() const
@@ -16093,13 +19949,14 @@ protected:
             return;
         }
 
-        const qint64 expectedLength = m_end - m_start + 1;
         QNetworkAccessManager manager;
         qint64 lastReported = 0;
         QString lastError;
+        int consecutiveStalls = 0;
         constexpr int maxAttempts = 8;
+        constexpr int maxConsecutiveStalls = 3;
 
-        for (int attempt = 0; attempt < maxAttempts && m_received < expectedLength; ++attempt)
+        for (int attempt = 0; attempt < maxAttempts && remainingBytes() > 0; ++attempt)
         {
             if (isInterruptionRequested())
             {
@@ -16107,21 +19964,25 @@ protected:
             }
 
             const qint64 requestedStart = m_start + m_received;
+            const qint64 requestedEnd = endOffset();
             QNetworkRequest request(m_url);
             request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
             request.setAttribute(QNetworkRequest::Http2DirectAttribute, false);
             request.setRawHeader("User-Agent", QString("CompilerIDE/%1").arg(IDE_VERSION).toUtf8());
             request.setRawHeader("Accept-Encoding", "identity");
-            request.setRawHeader("Range", "bytes=" + QByteArray::number(requestedStart) + "-" + QByteArray::number(m_end));
+            request.setRawHeader("Range", "bytes=" + QByteArray::number(requestedStart) + "-" + QByteArray::number(requestedEnd));
             if (!m_validator.isEmpty())
             {
                 request.setRawHeader("If-Range", m_validator);
             }
             request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                                  QNetworkRequest::NoLessSafeRedirectPolicy);
-            request.setTransferTimeout(90000);
+            request.setTransferTimeout(20000);
 
             QNetworkReply *reply = manager.get(request);
+            reply->setReadBufferSize(512 * 1024);
+            QElapsedTimer lastData;
+            lastData.start();
             QEventLoop loop;
             QTimer interruptionTimer;
             interruptionTimer.setInterval(100);
@@ -16130,6 +19991,7 @@ protected:
             bool fatalError = false;
             qint64 responseEnd = -1;
             qint64 bytesInReply = 0;
+            int retryAfterMs = 0;
             QString attemptError;
 
             auto checkHeaders = [&]()
@@ -16165,15 +20027,27 @@ protected:
                 validHeaders = statusCode == 206 && match.hasMatch() &&
                                startOk && endOk && totalOk &&
                                responseStart == requestedStart && end >= requestedStart &&
-                               end <= m_end && responseTotal == m_total &&
+                               end <= requestedEnd && responseTotal == m_total &&
                                (encoding.isEmpty() || encoding.compare("identity", Qt::CaseInsensitive) == 0);
+                if (validHeaders && !m_validator.isEmpty())
+                {
+                    const bool usesETag = m_validator.startsWith('"');
+                    const QByteArray observed = reply->rawHeader(usesETag ? "ETag" : "Last-Modified").trimmed();
+                    validHeaders = observed.isEmpty() || observed == m_validator;
+                }
                 if (validHeaders)
                 {
                     responseEnd = end;
                 }
                 else
                 {
-                    attemptError = QStringLiteral("Invalid HTTP range response");
+                    bool retryAfterOk = false;
+                    const qint64 retryAfterSeconds = reply->rawHeader("Retry-After").trimmed().toLongLong(&retryAfterOk);
+                    if (retryAfterOk)
+                    {
+                        retryAfterMs = static_cast<int>(std::clamp(retryAfterSeconds, qint64{0}, qint64{30}) * 1000);
+                    }
+                    attemptError = QStringLiteral("Invalid HTTP range response (%1)").arg(statusCode);
                     fatalError = statusCode != 408 && statusCode != 429 &&
                                  (statusCode < 500 || statusCode >= 600);
                 }
@@ -16199,8 +20073,7 @@ protected:
                         break;
                     }
 
-                    if (data.size() > responseEnd - requestedStart + 1 - bytesInReply ||
-                        data.size() > expectedLength - m_received)
+                    if (data.size() > responseEnd - requestedStart + 1 - bytesInReply)
                     {
                         attemptError = QStringLiteral("HTTP range response exceeds expected length");
                         fatalError = true;
@@ -16208,20 +20081,46 @@ protected:
                         return;
                     }
 
-                    if (file.write(data) != data.size())
+                    bool reachedSplitBoundary = false;
                     {
-                        attemptError = file.errorString();
-                        fatalError = true;
+                        QMutexLocker locker(&m_rangeMutex);
+                        const qint64 remaining = m_end - m_start + 1 - m_received;
+                        const qint64 toWrite = qMin(remaining, static_cast<qint64>(data.size()));
+                        if (toWrite > 0)
+                        {
+                            if (file.write(data.constData(), toWrite) == toWrite)
+                            {
+                                m_received += toWrite;
+                            }
+                            else
+                            {
+                                attemptError = file.errorString();
+                                fatalError = true;
+                            }
+                        }
+                        reachedSplitBoundary = m_end < requestedEnd && toWrite == remaining;
+                    }
+
+                    if (fatalError)
+                    {
                         reply->abort();
                         return;
                     }
 
+                    lastData.restart();
                     bytesInReply += data.size();
-                    m_received += data.size();
                     if (m_received - lastReported >= 256 * 1024)
                     {
                         lastReported = m_received;
                         emit chunkProgress(m_index, m_received);
+                    }
+                    if (reachedSplitBoundary)
+                    {
+                        if (!reply->isFinished())
+                        {
+                            reply->abort();
+                        }
+                        return;
                     }
                 }
             };
@@ -16236,10 +20135,15 @@ protected:
                     });
             connect(reply, &QIODevice::readyRead, &loop, receiveData);
             connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-            connect(&interruptionTimer, &QTimer::timeout, &loop, [this, reply]()
+            connect(&interruptionTimer, &QTimer::timeout, &loop, [&]()
                     {
                         if (isInterruptionRequested())
                         {
+                            reply->abort();
+                        }
+                        else if (lastData.hasExpired(20000))
+                        {
+                            attemptError = QStringLiteral("Range transfer stalled");
                             reply->abort();
                         }
                     });
@@ -16251,7 +20155,8 @@ protected:
             }
             interruptionTimer.stop();
 
-            if (!isInterruptionRequested())
+            if (!isInterruptionRequested() && !fatalError &&
+                (remainingBytes() > 0 || endOffset() == requestedEnd))
             {
                 receiveData();
             }
@@ -16277,7 +20182,7 @@ protected:
                 return;
             }
 
-            if (m_received == expectedLength && validHeaders)
+            if (remainingBytes() == 0 && validHeaders)
             {
                 break;
             }
@@ -16288,9 +20193,16 @@ protected:
                 lastError = QStringLiteral("Incomplete HTTP range response");
             }
 
+            consecutiveStalls = bytesInReply == 0 ? consecutiveStalls + 1 : 0;
+            if (consecutiveStalls >= maxConsecutiveStalls)
+            {
+                break;
+            }
+
             if (attempt + 1 < maxAttempts)
             {
-                const int retryDelayMs = qMin(3000, (attempt + 1) * 500);
+                const int backoffMs = qMin(6000, 350 * (1 << qMin(attempt, 5))) + m_index * 137;
+                const int retryDelayMs = qMax(backoffMs, retryAfterMs);
                 for (int elapsed = 0; elapsed < retryDelayMs; elapsed += 100)
                 {
                     if (isInterruptionRequested())
@@ -16307,7 +20219,7 @@ protected:
             return;
         }
 
-        if (m_received != expectedLength)
+        if (remainingBytes() != 0)
         {
             m_error = lastError.isEmpty() ? QStringLiteral("Incomplete HTTP range response") : lastError;
             return;
@@ -16334,6 +20246,7 @@ private:
     QUrl m_url;
     int m_index;
     qint64 m_start;
+    mutable QMutex m_rangeMutex;
     qint64 m_end;
     qint64 m_total;
     QString m_filePath;
@@ -16344,6 +20257,487 @@ private:
 };
 
 // 新增 SHA-256 安全校验
+namespace
+{
+QJsonObject ideChromeOverrides(ThemeMode mode, const QPalette &palette)
+{
+    QJsonObject overrides = mode == ThemeMode::EyeCare ? snippetEyeCareOverrides() : QJsonObject();
+    const QString key = mode == ThemeMode::Dark ? QStringLiteral("dark") : QStringLiteral("light");
+    QJsonObject colors = overrides.value(key).toObject();
+    colors.insert(QStringLiteral("bgCanvas"), palette.color(QPalette::Window).name());
+    colors.insert(QStringLiteral("bgLayer"), palette.color(QPalette::Window).name());
+    colors.insert(QStringLiteral("bgLayerOverlay"), palette.color(QPalette::Window).name());
+    colors.insert(QStringLiteral("bgSolid"), palette.color(QPalette::Window).name());
+    colors.insert(QStringLiteral("textPrimary"), palette.color(QPalette::WindowText).name());
+    colors.insert(QStringLiteral("textSecondary"), palette.color(QPalette::ButtonText).name());
+    colors.insert(QStringLiteral("controlDefault"), palette.color(QPalette::Button).name());
+    overrides.insert(key, colors);
+    return overrides;
+}
+
+class IDEFluentMenuBar final : public fluent::menus_toolbars::FluentMenuBar
+{
+public:
+    explicit IDEFluentMenuBar(QWidget *parent)
+        : fluent::menus_toolbars::FluentMenuBar(parent)
+    {
+        setNativeMenuBar(false);
+        setFont(QApplication::font("QMenuBar"));
+    }
+
+    void onThemeUpdated() override
+    {
+        fluent::menus_toolbars::FluentMenuBar::onThemeUpdated();
+        setFont(QApplication::font("QMenuBar"));
+    }
+};
+
+class IDEFluentMenu final : public fluent::menus_toolbars::FluentMenu
+{
+public:
+    explicit IDEFluentMenu(const QString &title, QWidget *parent)
+        : fluent::menus_toolbars::FluentMenu(title, parent)
+    {
+        setFont(QApplication::font("QMenu"));
+    }
+
+    void onThemeUpdated() override
+    {
+        fluent::menus_toolbars::FluentMenu::onThemeUpdated();
+        setFont(QApplication::font("QMenu"));
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        fluent::menus_toolbars::FluentMenu::paintEvent(event);
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const auto &colors = themeColorsRef();
+        constexpr int iconExtent = 16;
+        constexpr int compactControlHeight = 24;
+        const int padding = themeSpacing().padding.controlH;
+        const int left = contentsMargins().left() + padding;
+        for (QAction *action : actions())
+        {
+            if (!action->isVisible() || action->isSeparator())
+            {
+                continue;
+            }
+            const QRect row = actionGeometry(action);
+            if (row.isEmpty() || !event->rect().intersects(row))
+            {
+                continue;
+            }
+            const QColor ink = action->isEnabled() ? colors.textPrimary : colors.textDisabled;
+            if (action->isCheckable())
+            {
+                const int extent = iconExtent;
+                const QRectF patch(left, row.top() + (row.height() - extent) / 2.0, extent, extent);
+                const qreal inset = qMax<qreal>(1.0, (extent - 14.0) / 2.0);
+                const QRectF indicator = patch.adjusted(inset, inset, -inset, -inset);
+                painter.fillRect(patch, palette().color(QPalette::Window));
+                if (action == activeAction() && action->isEnabled())
+                {
+                    painter.fillRect(patch, colors.subtleSecondary);
+                }
+                painter.setPen(QPen(ink, 1.0));
+                painter.setBrush(palette().color(QPalette::Button));
+                painter.drawRoundedRect(indicator, 2.0, 2.0);
+                if (action->isChecked())
+                {
+                    painter.setPen(QPen(ink, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    QPainterPath mark;
+                    mark.moveTo(indicator.left() + 3.0, indicator.center().y());
+                    mark.lineTo(indicator.center().x() - 1.0, indicator.bottom() - 3.5);
+                    mark.lineTo(indicator.right() - 2.5, indicator.top() + 3.0);
+                    painter.drawPath(mark);
+                }
+            }
+            if (action->menu())
+            {
+                const int side = compactControlHeight;
+                const QRect arrow(width() - contentsMargins().right() - padding - side,
+                                  row.top() + (row.height() - side) / 2, side, side);
+                if (!arrow.isEmpty())
+                {
+                    const QPointF center = QRectF(arrow).center();
+                    const QRectF patch(center.x() - 7.0, center.y() - 7.0, 14.0, 14.0);
+                    painter.fillRect(patch, palette().color(QPalette::Window));
+                    if (action == activeAction() && action->isEnabled())
+                    {
+                        painter.fillRect(patch, colors.subtleSecondary);
+                    }
+                    painter.setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    const qreal direction = layoutDirection() == Qt::RightToLeft ? -1.0 : 1.0;
+                    QPainterPath chevron;
+                    chevron.moveTo(center.x() - 2.0 * direction, center.y() - 4.0);
+                    chevron.lineTo(center.x() + 2.0 * direction, center.y());
+                    chevron.lineTo(center.x() - 2.0 * direction, center.y() + 4.0);
+                    painter.drawPath(chevron);
+                }
+            }
+        }
+    }
+};
+
+class IDEToolBarDivider final : public QWidget
+{
+public:
+    explicit IDEToolBarDivider(QWidget *parent)
+        : QWidget(parent)
+    {
+        setFixedWidth(11);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(11, 24);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        Q_UNUSED(event);
+        if (height() <= 10)
+        {
+            return;
+        }
+        QPainter painter(this);
+        const QColor background = palette().color(QPalette::Window);
+        const QColor lineColor = background.lightness() < 128 ? QColor("#777777") : QColor("#A8A8A8");
+        painter.setPen(QPen(lineColor, 1));
+        painter.drawLine(width() / 2, 5, width() / 2, height() - 6);
+    }
+};
+
+void addIDEFluentToolAction(QToolBar *bar, QAction *action)
+{
+    auto *button = new fluent::basicinput::Button(bar);
+    button->setFluentStyle(fluent::basicinput::Button::Subtle);
+    button->setFluentSize(fluent::basicinput::Button::Small);
+    button->setFocusPolicy(Qt::NoFocus);
+    QAction *entry = bar->addWidget(button);
+    const auto synchronize = [button, action, entry]()
+    {
+        const QSignalBlocker blocker(button);
+        button->setText(action->iconText());
+        button->setIcon(action->icon());
+        button->setFluentLayout(action->icon().isNull() ? fluent::basicinput::Button::TextOnly : fluent::basicinput::Button::IconBefore);
+        button->setFont(QApplication::font("QToolButton"));
+        button->setToolTip(action->toolTip());
+        button->setStatusTip(action->statusTip());
+        button->setCheckable(action->isCheckable());
+        button->setChecked(action->isChecked());
+        button->setEnabled(action->isEnabled());
+        entry->setEnabled(action->isEnabled());
+        entry->setVisible(action->isVisible());
+    };
+    QObject::connect(action, &QAction::changed, button, synchronize);
+    QObject::connect(button, &fluent::basicinput::Button::clicked, action, &QAction::trigger);
+    QObject::connect(action, &QObject::destroyed, entry, &QObject::deleteLater);
+    synchronize();
+}
+
+ThemeMode ideUpdateThemeMode()
+{
+    return static_cast<ThemeMode>(qApp->property("compilerIDECurrentTheme").toInt());
+}
+
+class IDEUpdateDialog : public QDialog
+{
+public:
+    explicit IDEUpdateDialog(QWidget *parent = nullptr)
+        : QDialog(parent)
+    {
+        setWindowModality(Qt::ApplicationModal);
+        setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        setMinimumWidth(440);
+        setAutoFillBackground(true);
+    }
+
+    void applyFluentTheme()
+    {
+        applySnippetThemeOverrides(this, ideUpdateThemeMode());
+    }
+};
+
+QLabel *createIDEUpdateLabel(QWidget *parent, const QString &text, Typography::FontRole role,
+                             Qt::TextFormat format = Qt::PlainText)
+{
+    auto *label = new QLabel(parent);
+    label->setTextFormat(format);
+    label->setFont(Typography::fontStyle(role).toQFont());
+    label->setText(text);
+    label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    label->setMargin(0);
+    return label;
+}
+
+void setIDEUpdateLabelColor(QLabel *label, const QColor &color)
+{
+    QPalette palette = label->palette();
+    palette.setColor(QPalette::WindowText, color);
+    label->setPalette(palette);
+}
+
+QColor ideUpdateSecondaryColor()
+{
+    const ThemeMode mode = ideUpdateThemeMode();
+    if (mode == ThemeMode::Dark)
+    {
+        return QColor("#D0D0D0");
+    }
+    if (mode == ThemeMode::EyeCare)
+    {
+        return QColor("#6B6658");
+    }
+    return QColor("#606060");
+}
+
+QTextEdit *createIDEUpdateDetails(QWidget *parent, const QString &text, bool richText)
+{
+    auto *details = new QTextEdit(parent);
+    details->setObjectName(QStringLiteral("IDEUpdateDetails"));
+    details->setReadOnly(true);
+    details->setFont(Typography::fontStyle(Typography::FontRole::Body).toQFont());
+    details->setLineWrapMode(QTextEdit::WidgetWidth);
+    details->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    details->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    details->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    details->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    details->setMinimumHeight(220);
+    details->document()->setDocumentMargin(10.0);
+    const ThemeMode mode = ideUpdateThemeMode();
+    const bool dark = mode == ThemeMode::Dark;
+    const bool eyeCare = mode == ThemeMode::EyeCare;
+    const QString border = dark ? QStringLiteral("#606060") : eyeCare ? QStringLiteral("#D7C9A2") : QStringLiteral("#D0D0D0");
+    const QString handle = dark ? QStringLiteral("#888888") : eyeCare ? QStringLiteral("#A9986B") : QStringLiteral("#929292");
+    const QString hover = dark ? QStringLiteral("#B0B0B0") : eyeCare ? QStringLiteral("#87784F") : QStringLiteral("#707070");
+    details->setStyleSheet(QStringLiteral(
+        "QTextEdit#IDEUpdateDetails { background: palette(base); color: palette(text); "
+        "border: 1px solid %1; border-radius: 6px; padding: 0px; }"
+        "QTextEdit#IDEUpdateDetails QScrollBar:vertical { background: transparent; width: 12px; margin: 2px 2px 2px 2px; }"
+        "QTextEdit#IDEUpdateDetails QScrollBar::handle:vertical { background: %2; min-height: 14px; border-radius: 4px; }"
+        "QTextEdit#IDEUpdateDetails QScrollBar::handle:vertical:hover, "
+        "QTextEdit#IDEUpdateDetails QScrollBar::handle:vertical:pressed { background: %3; }"
+        "QTextEdit#IDEUpdateDetails QScrollBar::add-line:vertical, "
+        "QTextEdit#IDEUpdateDetails QScrollBar::sub-line:vertical { height: 0px; border: none; background: transparent; }"
+        "QTextEdit#IDEUpdateDetails QScrollBar::add-page:vertical, "
+        "QTextEdit#IDEUpdateDetails QScrollBar::sub-page:vertical { background: transparent; }")
+                               .arg(border, handle, hover));
+    if (richText)
+    {
+        details->setHtml(text);
+    }
+    else
+    {
+        details->setPlainText(text);
+    }
+    QTextCursor cursor = details->textCursor();
+    cursor.movePosition(QTextCursor::Start);
+    details->setTextCursor(cursor);
+    return details;
+}
+
+class IDEUpdateMessageBox
+{
+public:
+    static QMessageBox::StandardButton information(QWidget *parent, const QString &title, const QString &text, bool showHeading = true)
+    {
+        return prompt(parent, title, text, QMessageBox::Information,
+                      QString(), QMessageBox::Ok, QObject::tr("确定"),
+                      QMessageBox::NoButton, QString(), false, false, showHeading);
+    }
+
+    static QMessageBox::StandardButton warning(QWidget *parent, const QString &title, const QString &text)
+    {
+        return prompt(parent, title, text, QMessageBox::Warning);
+    }
+
+    static QMessageBox::StandardButton critical(QWidget *parent, const QString &title, const QString &text)
+    {
+        return prompt(parent, title, text, QMessageBox::Critical);
+    }
+
+    static QMessageBox::StandardButton prompt(QWidget *parent, const QString &title, const QString &text,
+                                              QMessageBox::Icon icon = QMessageBox::Information,
+                                              const QString &secondary = QString(),
+                                              QMessageBox::StandardButton primaryResult = QMessageBox::Ok,
+                                              const QString &primaryText = QObject::tr("确定"),
+                                              QMessageBox::StandardButton secondaryResult = QMessageBox::NoButton,
+                                              const QString &secondaryText = QString(), bool hideClose = false,
+                                              bool richText = false, bool showHeading = true, bool scrollDetails = false,
+                                              const QString &releaseVersion = QString())
+    {
+        if (!parent)
+        {
+            parent = QApplication::activeWindow();
+        }
+        IDEUpdateDialog dialog(parent);
+        dialog.setWindowTitle(title);
+        if (hideClose)
+        {
+            dialog.setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint);
+        }
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(24, 22, 24, 20);
+        layout->setSpacing(16);
+#if 0
+        if (showHeading && title != QObject::tr("检查更新"))
+        {
+            auto *heading = createIDEUpdateLabel(&dialog, title, Typography::FontRole::Subtitle);
+            if (icon == QMessageBox::Critical)
+            {
+                const ThemeMode mode = ideUpdateThemeMode();
+                setIDEUpdateLabelColor(heading, mode == ThemeMode::Dark ? QColor("#FF99A4") : QColor("#A23B32"));
+            }
+            layout->addWidget(heading);
+            layout->addSpacing(4);
+        }
+#endif
+        if (showHeading && !releaseVersion.isEmpty())
+        {
+            auto *version = createIDEUpdateLabel(&dialog, releaseVersion, Typography::FontRole::Subtitle);
+            layout->addWidget(version);
+            auto *current = createIDEUpdateLabel(&dialog, QObject::tr("当前版本  %1").arg(IDE_VERSION), Typography::FontRole::Body);
+            setIDEUpdateLabelColor(current, ideUpdateSecondaryColor());
+            layout->addWidget(current);
+            layout->addWidget(createIDEUpdateLabel(&dialog, QObject::tr("更新内容"), Typography::FontRole::Body));
+            layout->setSpacing(10);
+        }
+        const bool useDetails = scrollDetails || text.size() > 360 || text.count(QLatin1Char('\n')) > 8;
+        if (useDetails)
+        {
+            auto *details = createIDEUpdateDetails(&dialog, text, richText);
+            layout->addWidget(details, 1);
+            dialog.setSizeGripEnabled(true);
+        }
+        else
+        {
+            auto *message = createIDEUpdateLabel(&dialog, text, Typography::FontRole::Body,
+                                                 richText ? Qt::RichText : Qt::PlainText);
+            if (icon == QMessageBox::Critical)
+            {
+                setIDEUpdateLabelColor(message, ideUpdateThemeMode() == ThemeMode::Dark ? QColor("#FF99A4") : QColor("#A23B32"));
+            }
+            layout->addWidget(message);
+        }
+        if (!secondary.isEmpty())
+        {
+            auto *label = createIDEUpdateLabel(&dialog, secondary, Typography::FontRole::Body);
+            setIDEUpdateLabelColor(label, ideUpdateSecondaryColor());
+            layout->addWidget(label);
+        }
+        auto *buttons = new QHBoxLayout;
+        buttons->setSpacing(8);
+        buttons->addStretch(1);
+        if (secondaryResult != QMessageBox::NoButton)
+        {
+            auto *cancel = new fluent::basicinput::Button(secondaryText, &dialog);
+            cancel->setFluentStyle(fluent::basicinput::Button::Standard);
+            cancel->setMinimumWidth(100);
+            QObject::connect(cancel, &fluent::basicinput::Button::clicked, &dialog, &QDialog::reject);
+            buttons->addWidget(cancel);
+        }
+        auto *confirm = new fluent::basicinput::Button(primaryText, &dialog);
+        confirm->setFluentStyle(fluent::basicinput::Button::Accent);
+        confirm->setMinimumWidth(100);
+        confirm->setDefault(true);
+        QObject::connect(confirm, &fluent::basicinput::Button::clicked, &dialog, &QDialog::accept);
+        buttons->addWidget(confirm);
+        layout->addLayout(buttons);
+        dialog.applyFluentTheme();
+        layout->activate();
+        if (useDetails)
+        {
+            if (releaseVersion.isEmpty())
+            {
+                dialog.resize(570, qMax(420, dialog.minimumSizeHint().height()));
+            }
+            else
+            {
+                dialog.resize(600, qMax(480, dialog.minimumSizeHint().height()));
+            }
+        }
+        else
+        {
+            dialog.resize(qMax(440, dialog.sizeHint().width()), dialog.sizeHint().height());
+        }
+        return dialog.exec() == QDialog::Accepted ? primaryResult : secondaryResult;
+    }
+};
+
+class IDEUpdateProgressDialog final : public IDEUpdateDialog
+{
+public:
+    explicit IDEUpdateProgressDialog(QWidget *parent)
+        : IDEUpdateDialog(parent)
+    {
+        setWindowTitle(tr("下载更新"));
+        setWindowModality(Qt::WindowModal);
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(24, 22, 24, 20);
+        layout->setSpacing(16);
+#if 0
+        auto *heading = createIDEUpdateLabel(this, tr("下载更新"), Typography::FontRole::Subtitle);
+        layout->addWidget(heading);
+        layout->addSpacing(4);
+#endif
+        m_message = createIDEUpdateLabel(this, tr("正在下载更新..."), Typography::FontRole::Body);
+        setIDEUpdateLabelColor(m_message, ideUpdateSecondaryColor());
+        layout->addWidget(m_message);
+        m_progress = new fluent::status_info::ProgressBar(this);
+        m_progress->setRange(0, 100);
+        m_progress->setBarWidth(390);
+        layout->addWidget(m_progress);
+        m_percent = createIDEUpdateLabel(this, QStringLiteral("0%"), Typography::FontRole::Body);
+        m_percent->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        layout->addWidget(m_percent);
+        auto *buttons = new QHBoxLayout;
+        buttons->addStretch(1);
+        auto *cancel = new fluent::basicinput::Button(tr("取消"), this);
+        cancel->setFluentStyle(fluent::basicinput::Button::Standard);
+        cancel->setMinimumWidth(100);
+        connect(cancel, &fluent::basicinput::Button::clicked, this, &QDialog::reject);
+        buttons->addWidget(cancel);
+        layout->addLayout(buttons);
+        applyFluentTheme();
+    }
+
+    int value() const
+    {
+        return m_value;
+    }
+
+    void setValue(int value)
+    {
+        m_value = qBound(0, value, 100);
+        m_progress->setValue(m_value);
+        m_percent->setText(QString::number(m_value) + QLatin1Char('%'));
+    }
+
+    void setLabelText(const QString &text)
+    {
+        m_message->setText(text);
+    }
+
+private:
+    QLabel *m_message = nullptr;
+    QLabel *m_percent = nullptr;
+    fluent::status_info::ProgressBar *m_progress = nullptr;
+    int m_value = 0;
+};
+}
+
 class UpdateManager : public QObject
 {
     Q_OBJECT
@@ -16392,25 +20786,38 @@ private:
     void setupAutoUpdate();
     void fetchExpectedSha256();
     void verifyAndInstall(const QString &filePath);
+    void finalizeDownload(bool mergeParts);
+    QThread *finalizeWorker = nullptr;
     void fetchDownloadUrl();
-    void startSingleDownload();
+    void startSingleDownload(bool afterParallelFailure = false);
     void startParallelDownload(qint64 totalSize, const QByteArray &validator);
-    bool mergeDownloadedParts(QString &error);
+    void startDownloadPart(qint64 start, qint64 end);
+    void refillDownloadWorker();
+    bool mergeDownloadedParts(QString &error, QString &actualSha256);
     void cleanupDownloadedParts();
 
     QNetworkAccessManager *networkManager;
     QNetworkReply *versionReply;
     QNetworkReply *urlReply;
     QNetworkReply *downloadReply;
+    std::unique_ptr<QSaveFile> singleDownloadFile;
+    QString singleDownloadWriteError;
     QNetworkReply *sha256Reply;
     QNetworkReply *rangeProbeReply = nullptr;
     QList<UpdateDownloadWorker *> downloadWorkers;
     std::unique_ptr<QTemporaryDir> downloadPartsDirectory;
-    QVector<qint64> chunkBytesReceived = QVector<qint64>(4, 0);
+    struct CompletedDownloadPart
+    {
+        int index;
+        qint64 length;
+    };
+    QMap<qint64, CompletedDownloadPart> completedDownloadParts;
+    QVector<qint64> chunkBytesReceived;
+    QUrl parallelDownloadUrl;
+    QByteArray parallelDownloadValidator;
     qint64 parallelTotalSize = 0;
-    int activeChunkWorkers = 0;
+    qint64 parallelBytesReceived = 0;
     bool parallelDownloadFailed = false;
-    QString parallelDownloadError;
     bool downloadCanceled = false;
 
     bool updateAvailable;
@@ -16423,7 +20830,7 @@ private:
     int urlRetryCount;
     bool isChecking;
 
-    QProgressDialog *progressDialog;
+    QPointer<IDEUpdateProgressDialog> progressDialog;
 };
 
 UpdateManager::UpdateManager(QObject *parent)
@@ -16435,10 +20842,18 @@ UpdateManager::UpdateManager(QObject *parent)
 UpdateManager::~UpdateManager()
 {
     downloadCanceled = true;
+    if (finalizeWorker)
+    {
+        finalizeWorker->disconnect(this);
+        finalizeWorker->wait();
+        delete finalizeWorker;
+        finalizeWorker = nullptr;
+    }
     if (rangeProbeReply)
     {
-        rangeProbeReply->abort();
         rangeProbeReply->disconnect(this);
+        rangeProbeReply->abort();
+        rangeProbeReply->deleteLater();
     }
     for (UpdateDownloadWorker *worker : downloadWorkers)
     {
@@ -16463,6 +20878,7 @@ UpdateManager::~UpdateManager()
     }
     if (downloadReply)
     {
+        downloadReply->disconnect(this);
         downloadReply->abort();
         downloadReply->deleteLater();
     }
@@ -16479,7 +20895,7 @@ UpdateManager::~UpdateManager()
 
 void UpdateManager::checkForUpdates(bool silent, bool allowPreview)
 {
-    if (isChecking)
+    if (isChecking || finalizeWorker || downloadReply || rangeProbeReply || !downloadWorkers.isEmpty() || sha256Reply)
     {
         qDebug() << "更新检查正在进行中，跳过重复请求";
         return;
@@ -16509,17 +20925,6 @@ void UpdateManager::checkForUpdates(bool silent, bool allowPreview)
 
     versionReply = networkManager->get(versionRequest);
     connect(versionReply, &QNetworkReply::finished, this, &UpdateManager::onVersionCheckFinished);
-    connect(versionReply, &QNetworkReply::errorOccurred, this, [this](QNetworkReply::NetworkError error)
-            {
-                Q_UNUSED(error)
-                isChecking = false;
-                if (!silentCheck)
-                {
-                    QMessageBox::warning(nullptr, tr("检查更新失败"),
-                                         tr("无法检查更新: %1").arg(versionReply->errorString()));
-                }
-                emit updateCheckFinished(false, "");
-            });
 }
 
 void UpdateManager::onVersionCheckFinished()
@@ -16533,7 +20938,7 @@ void UpdateManager::onVersionCheckFinished()
     {
         if (!silentCheck)
         {
-            QMessageBox::warning(nullptr, tr("检查更新失败"),
+            IDEUpdateMessageBox::warning(nullptr, tr("检查更新失败"),
                                  tr("无法检查更新: %1").arg(versionReply->errorString()));
         }
         emit updateCheckFinished(false, "");
@@ -16643,17 +21048,13 @@ void UpdateManager::fetchUpdateInfo()
                 infoReply->deleteLater();
                 showUpdateDialogWithInfo(updateInfo);
             });
-    connect(infoReply, &QNetworkReply::errorOccurred, this, [this, infoReply]()
-            {
-                infoReply->deleteLater();
-                showUpdateDialogWithInfo(tr("无法获取更新详情信息"));
-            });
 }
 
 void UpdateManager::showUpdateDialogWithInfo(const QString &updateInfo)
 {
     QTimer::singleShot(0, this, [this, updateInfo]()
                        {
+#if 0
                            QString message = tr("发现新版本 %1\n当前版本: %2\n\n").arg(newVersion).arg(IDE_VERSION);
                            if (!updateInfo.isEmpty() && updateInfo != tr("无法获取更新详情信息"))
                            {
@@ -16665,15 +21066,14 @@ void UpdateManager::showUpdateDialogWithInfo(const QString &updateInfo)
                            }
                            message += tr("\n\n更新下载并校验完成后，将提示您确认安装。");
 
-                           QMessageBox msgBox;
-                           msgBox.setWindowTitle(tr("发现新版本 - Compiler IDE"));
-                           msgBox.setIcon(QMessageBox::Information);
-                           msgBox.setText(message);
-                           msgBox.setInformativeText(tr("是否立即下载更新？"));
-                           msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-                           msgBox.setDefaultButton(QMessageBox::Yes);
-
-                           if (msgBox.exec() == QMessageBox::Yes)
+#endif
+                           const QString message = updateInfo.trimmed().isEmpty() || updateInfo == tr("无法获取更新详情信息")
+                                                       ? tr("暂无详细更新信息")
+                                                       : updateInfo.trimmed();
+                           if (IDEUpdateMessageBox::prompt(qobject_cast<QWidget *>(parent()), tr("发现新版本 - Compiler IDE"),
+                                                           message, QMessageBox::Information, tr("下载并校验完成后，将提示您确认安装。"),
+                                                           QMessageBox::Yes, tr("立即下载"), QMessageBox::No, tr("暂不更新"),
+                                                           false, false, true, true, newVersion) == QMessageBox::Yes)
                            {
                                fetchExpectedSha256();
                            }
@@ -16691,21 +21091,13 @@ void UpdateManager::fetchExpectedSha256()
 
     sha256Reply = networkManager->get(request);
     connect(sha256Reply, &QNetworkReply::finished, this, &UpdateManager::onSha256Fetched);
-    connect(sha256Reply, &QNetworkReply::errorOccurred, this, [this](QNetworkReply::NetworkError)
-            {
-                QMessageBox::critical(nullptr, tr("安全校验失败"),
-                                      tr("无法获取更新包的 SHA256 校验和，出于安全考虑已终止更新。\n"
-                                         "请手动从官网下载安装包。"));
-                sha256Reply->deleteLater();
-                sha256Reply = nullptr;
-            });
 }
 
 void UpdateManager::onSha256Fetched()
 {
     if (sha256Reply->error() != QNetworkReply::NoError)
     {
-        QMessageBox::critical(nullptr, tr("安全校验失败"),
+        IDEUpdateMessageBox::critical(nullptr, tr("安全校验失败"),
                               tr("无法获取更新包的 SHA256 校验和，出于安全考虑已终止更新。\n"
                                  "请手动从官网下载安装包。"));
         sha256Reply->deleteLater();
@@ -16718,7 +21110,7 @@ void UpdateManager::onSha256Fetched()
     QJsonDocument doc = QJsonDocument::fromJson(jsonData, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject())
     {
-        QMessageBox::critical(nullptr, tr("安全校验失败"),
+        IDEUpdateMessageBox::critical(nullptr, tr("安全校验失败"),
                               tr("SHA256 校验文件格式错误，更新已终止。"));
         sha256Reply->deleteLater();
         sha256Reply = nullptr;
@@ -16729,7 +21121,7 @@ void UpdateManager::onSha256Fetched()
     expectedSha256 = root.value("CompilerIDE_setup.exe").toString();
     if (expectedSha256.isEmpty())
     {
-        QMessageBox::critical(nullptr, tr("安全校验失败"),
+        IDEUpdateMessageBox::critical(nullptr, tr("安全校验失败"),
                               tr("SHA256 校验文件中缺少 CompilerIDE_setup.exe 的哈希值，更新已终止。"));
         sha256Reply->deleteLater();
         sha256Reply = nullptr;
@@ -16747,24 +21139,23 @@ void UpdateManager::startDownload()
 {
     if (downloadUrl.isEmpty())
     {
-        QMessageBox::warning(nullptr, tr("错误"), tr("下载链接无效"));
+        IDEUpdateMessageBox::warning(nullptr, tr("错误"), tr("下载链接无效"));
         return;
     }
 
-    if (downloadReply || rangeProbeReply || !downloadWorkers.isEmpty())
+    if (downloadReply || rangeProbeReply || !downloadWorkers.isEmpty() || finalizeWorker)
     {
         return;
     }
 
     downloadCanceled = false;
-    progressDialog = new QProgressDialog(tr("正在下载更新..."), tr("取消"), 0, 100, nullptr);
-    progressDialog->setWindowTitle(tr("下载更新"));
-    progressDialog->setWindowModality(Qt::WindowModal);
-    progressDialog->setMinimumDuration(0);
+    if (progressDialog)
+    {
+        progressDialog->deleteLater();
+    }
+    progressDialog = new IDEUpdateProgressDialog(qobject_cast<QWidget *>(parent()));
     progressDialog->setValue(0);
-    progressDialog->setAutoClose(false);
-    progressDialog->setAutoReset(false);
-    connect(progressDialog, &QProgressDialog::canceled, this, [this]()
+    connect(progressDialog.data(), &QDialog::rejected, this, [this]()
             {
                 downloadCanceled = true;
                 if (downloadReply)
@@ -16779,8 +21170,12 @@ void UpdateManager::startDownload()
                 {
                     worker->requestInterruption();
                 }
-                progressDialog->close();
+                if (progressDialog)
+                {
+                    progressDialog->hide();
+                }
             });
+    progressDialog->show();
 
     QString tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     QString fileName = "CompilerIDE_Update_Setup.exe";
@@ -16797,6 +21192,13 @@ void UpdateManager::startDownload()
     probeRequest.setTransferTimeout(15000);
 
     rangeProbeReply = networkManager->get(probeRequest);
+    QTimer::singleShot(20000, rangeProbeReply, [probe = rangeProbeReply]()
+                       {
+                           if (!probe->isFinished())
+                           {
+                               probe->abort();
+                           }
+                       });
     connect(rangeProbeReply, &QNetworkReply::metaDataChanged, this, [this]()
             {
                 if (rangeProbeReply)
@@ -16862,7 +21264,7 @@ void UpdateManager::onRangeProbeFinished()
     {
         if (progressDialog)
         {
-            progressDialog->close();
+            progressDialog->hide();
         }
         emit downloadFinished(false);
         return;
@@ -16891,64 +21293,95 @@ void UpdateManager::startParallelDownload(qint64 totalSize, const QByteArray &va
     }
 
     parallelTotalSize = totalSize;
-    chunkBytesReceived.fill(0, 4);
-    parallelDownloadFailed = false;
-    parallelDownloadError.clear();
-    activeChunkWorkers = 4;
+    parallelDownloadUrl = QUrl(downloadUrl);
+    parallelDownloadValidator = validator;
     const qint64 baseChunkSize = totalSize / 4;
 
     for (int index = 0; index < 4; ++index)
     {
         const qint64 start = baseChunkSize * index;
         const qint64 end = index == 3 ? totalSize - 1 : start + baseChunkSize - 1;
-        const QString partFile = downloadPartsDirectory->filePath(QStringLiteral("part_%1").arg(index));
-        UpdateDownloadWorker *worker = new UpdateDownloadWorker(QUrl(downloadUrl), index,
-                                                                 start, end, totalSize,
-                                                                 partFile, validator, this);
-        downloadWorkers.append(worker);
-        connect(worker, &UpdateDownloadWorker::chunkProgress,
-                this, &UpdateManager::onChunkProgress);
-        connect(worker, &QThread::finished, this, &UpdateManager::onChunkFinished);
+        startDownloadPart(start, end);
     }
 
     qDebug() << "开始下载更新文件:" << downloadUrl << "到:" << downloadedFilePath;
-    for (UpdateDownloadWorker *worker : downloadWorkers)
+}
+
+void UpdateManager::startDownloadPart(qint64 start, qint64 end)
+{
+    const int index = static_cast<int>(chunkBytesReceived.size());
+    chunkBytesReceived.append(0);
+    const QString partFile = downloadPartsDirectory->filePath(QStringLiteral("part_%1").arg(index));
+    auto *worker = new UpdateDownloadWorker(parallelDownloadUrl, index, start, end, parallelTotalSize,
+                                            partFile, parallelDownloadValidator, this);
+    downloadWorkers.append(worker);
+    connect(worker, &UpdateDownloadWorker::chunkProgress,
+            this, &UpdateManager::onChunkProgress, Qt::QueuedConnection);
+    connect(worker, &QThread::finished, this, &UpdateManager::onChunkFinished, Qt::QueuedConnection);
+    worker->start();
+}
+
+void UpdateManager::refillDownloadWorker()
+{
+    constexpr qint64 minimumHalf = 1024 * 1024;
+    QList<UpdateDownloadWorker *> candidates = downloadWorkers;
+    while (!candidates.isEmpty())
     {
-        worker->start();
+        UpdateDownloadWorker *largest = nullptr;
+        qint64 largestRemaining = 2 * minimumHalf - 1;
+        for (UpdateDownloadWorker *candidate : std::as_const(candidates))
+        {
+            const qint64 remaining = candidate->remainingBytes();
+            if (remaining > largestRemaining)
+            {
+                largest = candidate;
+                largestRemaining = remaining;
+            }
+        }
+        if (!largest)
+        {
+            return;
+        }
+
+        qint64 start = 0;
+        qint64 end = 0;
+        if (largest->splitRemaining(minimumHalf, start, end))
+        {
+            startDownloadPart(start, end);
+            return;
+        }
+        candidates.removeOne(largest);
     }
 }
 
 void UpdateManager::onChunkProgress(int index, qint64 received)
 {
-    if (downloadCanceled || index < 0 || index >= chunkBytesReceived.size())
+    auto *worker = qobject_cast<UpdateDownloadWorker *>(sender());
+    if (downloadCanceled || parallelDownloadFailed || !downloadWorkers.contains(worker) ||
+        index < 0 || index >= chunkBytesReceived.size())
     {
         return;
     }
 
-    chunkBytesReceived[index] = qMax(chunkBytesReceived[index], received);
-    qint64 receivedTotal = 0;
-    for (qint64 bytes : std::as_const(chunkBytesReceived))
+    if (received > chunkBytesReceived[index])
     {
-        receivedTotal += bytes;
+        parallelBytesReceived += received - chunkBytesReceived[index];
+        chunkBytesReceived[index] = received;
+        onDownloadProgress(qMin(parallelBytesReceived, parallelTotalSize), parallelTotalSize);
     }
-    onDownloadProgress(qMin(receivedTotal, parallelTotalSize), parallelTotalSize);
 }
 
 void UpdateManager::onChunkFinished()
 {
     UpdateDownloadWorker *worker = qobject_cast<UpdateDownloadWorker *>(sender());
-    if (!worker)
+    if (!worker || !downloadWorkers.contains(worker))
     {
         return;
     }
 
-    if (!worker->succeeded())
+    if (!downloadCanceled && !worker->succeeded())
     {
         parallelDownloadFailed = true;
-        if (parallelDownloadError.isEmpty())
-        {
-            parallelDownloadError = worker->errorString();
-        }
         qWarning() << "更新分段下载失败:" << worker->errorString();
         for (UpdateDownloadWorker *other : downloadWorkers)
         {
@@ -16959,24 +21392,30 @@ void UpdateManager::onChunkFinished()
         }
     }
 
-    --activeChunkWorkers;
-    if (activeChunkWorkers != 0)
+    if (!downloadCanceled && !parallelDownloadFailed && worker->succeeded())
     {
+        const qint64 start = worker->startOffset();
+        const qint64 length = worker->endOffset() - start + 1;
+        completedDownloadParts.insert(start, CompletedDownloadPart{worker->partIndex(), length});
+    }
+    downloadWorkers.removeOne(worker);
+    worker->deleteLater();
+
+    if (!downloadWorkers.isEmpty())
+    {
+        if (!downloadCanceled && !parallelDownloadFailed)
+        {
+            refillDownloadWorker();
+        }
         return;
     }
-
-    for (UpdateDownloadWorker *finishedWorker : downloadWorkers)
-    {
-        finishedWorker->deleteLater();
-    }
-    downloadWorkers.clear();
 
     if (downloadCanceled)
     {
         cleanupDownloadedParts();
         if (progressDialog)
         {
-            progressDialog->close();
+            progressDialog->hide();
         }
         emit downloadFinished(false);
         return;
@@ -16984,52 +21423,15 @@ void UpdateManager::onChunkFinished()
 
     if (parallelDownloadFailed)
     {
-        bool receivedAnyData = false;
-        for (qint64 bytes : std::as_const(chunkBytesReceived))
-        {
-            if (bytes > 0)
-            {
-                receivedAnyData = true;
-                break;
-            }
-        }
-        const QString error = parallelDownloadError;
         cleanupDownloadedParts();
-        if (!receivedAnyData)
-        {
-            startSingleDownload();
-            return;
-        }
-        QMessageBox::critical(nullptr, tr("下载失败"),
-                              tr("下载更新失败: %1").arg(error));
-        if (progressDialog)
-        {
-            progressDialog->close();
-        }
-        emit downloadFinished(false);
+        startSingleDownload(true);
         return;
     }
 
-    QString error;
-    if (!mergeDownloadedParts(error))
-    {
-        cleanupDownloadedParts();
-        QMessageBox::critical(nullptr, tr("保存失败"),
-                              tr("无法保存下载的文件: %1").arg(error));
-        if (progressDialog)
-        {
-            progressDialog->close();
-        }
-        emit downloadFinished(false);
-        return;
-    }
-
-    cleanupDownloadedParts();
-    qDebug() << "下载完成，文件大小:" << QFileInfo(downloadedFilePath).size() << "字节";
-    verifyAndInstall(downloadedFilePath);
+    finalizeDownload(true);
 }
 
-bool UpdateManager::mergeDownloadedParts(QString &error)
+bool UpdateManager::mergeDownloadedParts(QString &error, QString &actualSha256)
 {
     QSaveFile output(downloadedFilePath);
     if (!output.open(QIODevice::WriteOnly))
@@ -17038,13 +21440,29 @@ bool UpdateManager::mergeDownloadedParts(QString &error)
         return false;
     }
 
+    QCryptographicHash hash(QCryptographicHash::Sha256);
     qint64 mergedBytes = 0;
-    for (int index = 0; index < 4; ++index)
+    for (auto it = completedDownloadParts.cbegin(); it != completedDownloadParts.cend(); ++it)
     {
-        QFile part(downloadPartsDirectory->filePath(QStringLiteral("part_%1").arg(index)));
+        const CompletedDownloadPart &segment = it.value();
+        if (it.key() != mergedBytes || segment.length <= 0 || segment.length > parallelTotalSize - mergedBytes)
+        {
+            error = QStringLiteral("Invalid download segment layout");
+            output.cancelWriting();
+            return false;
+        }
+
+        QFile part(downloadPartsDirectory->filePath(QStringLiteral("part_%1").arg(segment.index)));
         if (!part.open(QIODevice::ReadOnly))
         {
             error = part.errorString();
+            output.cancelWriting();
+            return false;
+        }
+
+        if (part.size() != segment.length)
+        {
+            error = QStringLiteral("Incomplete download segment %1").arg(segment.index + 1);
             output.cancelWriting();
             return false;
         }
@@ -17064,6 +21482,7 @@ bool UpdateManager::mergeDownloadedParts(QString &error)
                 output.cancelWriting();
                 return false;
             }
+            hash.addData(QByteArrayView(data));
             mergedBytes += data.size();
         }
     }
@@ -17080,6 +21499,7 @@ bool UpdateManager::mergeDownloadedParts(QString &error)
         error = output.errorString();
         return false;
     }
+    actualSha256 = QString::fromLatin1(hash.result().toHex());
     return true;
 }
 
@@ -17087,13 +21507,15 @@ void UpdateManager::cleanupDownloadedParts()
 {
     downloadPartsDirectory.reset();
     parallelTotalSize = 0;
-    activeChunkWorkers = 0;
+    parallelBytesReceived = 0;
     parallelDownloadFailed = false;
-    parallelDownloadError.clear();
-    chunkBytesReceived.fill(0, 4);
+    chunkBytesReceived.clear();
+    completedDownloadParts.clear();
+    parallelDownloadUrl.clear();
+    parallelDownloadValidator.clear();
 }
 
-void UpdateManager::startSingleDownload()
+void UpdateManager::startSingleDownload(bool afterParallelFailure)
 {
     if (downloadCanceled)
     {
@@ -17103,7 +21525,7 @@ void UpdateManager::startSingleDownload()
     if (progressDialog)
     {
         progressDialog->setValue(0);
-        progressDialog->setLabelText(tr("正在下载更新..."));
+        progressDialog->setLabelText(afterParallelFailure ? tr("分段下载中断，正在改用单连接下载…") : tr("正在下载更新..."));
     }
 
     QUrl downloadUrlObj(downloadUrl);
@@ -17114,7 +21536,41 @@ void UpdateManager::startSingleDownload()
     downloadRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                                  QNetworkRequest::NoLessSafeRedirectPolicy);
 
+    downloadRequest.setTransferTimeout(30000);
+    singleDownloadWriteError.clear();
+    singleDownloadFile = std::make_unique<QSaveFile>(downloadedFilePath);
+    if (!singleDownloadFile->open(QIODevice::WriteOnly))
+    {
+        const QString error = singleDownloadFile->errorString();
+        singleDownloadFile.reset();
+        if (progressDialog)
+        {
+            progressDialog->hide();
+        }
+        IDEUpdateMessageBox::critical(nullptr, tr("保存失败"), tr("无法保存下载的文件：%1").arg(error));
+        emit downloadFinished(false);
+        return;
+    }
+
     downloadReply = networkManager->get(downloadRequest);
+    downloadReply->setReadBufferSize(512 * 1024);
+    connect(downloadReply, &QIODevice::readyRead, this, [this]()
+            {
+                while (downloadReply && downloadReply->bytesAvailable() > 0)
+                {
+                    const QByteArray data = downloadReply->read(256 * 1024);
+                    if (data.isEmpty())
+                    {
+                        break;
+                    }
+                    if (singleDownloadFile->write(data) != data.size())
+                    {
+                        singleDownloadWriteError = singleDownloadFile->errorString();
+                        downloadReply->abort();
+                        return;
+                    }
+                }
+            });
     connect(downloadReply, &QNetworkReply::downloadProgress, this, &UpdateManager::onDownloadProgress);
     connect(downloadReply, &QNetworkReply::finished, this, &UpdateManager::onDownloadFinished);
 
@@ -17125,7 +21581,7 @@ void UpdateManager::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal)
 {
     if (bytesTotal > 0 && progressDialog)
     {
-        int progress = static_cast<int>((bytesReceived * 100) / bytesTotal);
+        const int progress = static_cast<int>(100.0 * std::clamp(bytesReceived, qint64{0}, bytesTotal) / bytesTotal);
         progressDialog->setValue(qMax(progressDialog->value(), progress));
         QString sizeReceived = QString::number(bytesReceived / (1024.0 * 1024.0), 'f', 2);
         QString sizeTotal = QString::number(bytesTotal / (1024.0 * 1024.0), 'f', 2);
@@ -17136,102 +21592,174 @@ void UpdateManager::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal)
 
 void UpdateManager::onDownloadFinished()
 {
-    if (downloadReply->error() != QNetworkReply::NoError)
+    QNetworkReply *reply = downloadReply;
+    downloadReply = nullptr;
+    if (!reply)
     {
-        if (downloadReply->error() != QNetworkReply::OperationCanceledError)
+        return;
+    }
+
+    const bool canceled = downloadCanceled;
+    QString error = singleDownloadWriteError;
+    if (!canceled && error.isEmpty() && reply->error() != QNetworkReply::NoError)
+    {
+        error = reply->errorString();
+    }
+    if (!canceled && error.isEmpty() &&
+        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
+    {
+        error = tr("服务器未返回完整的安装包。");
+    }
+    while (!canceled && error.isEmpty() && reply->bytesAvailable() > 0)
+    {
+        const QByteArray data = reply->read(256 * 1024);
+        if (data.isEmpty() || singleDownloadFile->write(data) != data.size())
         {
-            QMessageBox::critical(nullptr, tr("下载失败"),
-                                  tr("下载更新失败: %1").arg(downloadReply->errorString()));
+            error = tr("无法写入安装包。");
+        }
+    }
+    reply->deleteLater();
+
+    if (!canceled && error.isEmpty() && !singleDownloadFile->commit())
+    {
+        error = singleDownloadFile->errorString();
+    }
+    singleDownloadFile.reset();
+
+    if (canceled || !error.isEmpty())
+    {
+        if (progressDialog)
+        {
+            progressDialog->hide();
+        }
+        if (!canceled)
+        {
+            IDEUpdateMessageBox::critical(nullptr, tr("下载失败"), tr("下载更新失败：%1").arg(error));
+        }
+        emit downloadFinished(false);
+        return;
+    }
+
+    finalizeDownload(false);
+}
+
+void UpdateManager::finalizeDownload(bool mergeParts)
+{
+    if (progressDialog)
+    {
+        progressDialog->setValue(100);
+        progressDialog->setLabelText(mergeParts ? tr("下载完成，正在合并并校验安装包...") : tr("下载完成，正在校验安装包..."));
+    }
+
+    const QString filePath = downloadedFilePath;
+    const QString expectedHash = expectedSha256;
+    struct FinalizeResult
+    {
+        QString mergeError;
+        bool merged = true;
+        bool opened = false;
+        bool hashed = false;
+        QString actualSha256;
+    };
+    auto result = std::make_shared<FinalizeResult>();
+    finalizeWorker = QThread::create([this, mergeParts, filePath, result]()
+    {
+        if (mergeParts)
+        {
+            result->merged = mergeDownloadedParts(result->mergeError, result->actualSha256);
+            result->opened = result->merged;
+            result->hashed = result->merged;
+            return;
+        }
+
+        QFile file(filePath);
+        result->opened = file.open(QIODevice::ReadOnly);
+        if (result->opened)
+        {
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            result->hashed = hash.addData(&file);
+            if (result->hashed)
+            {
+                result->actualSha256 = QString::fromLatin1(hash.result().toHex());
+            }
+        }
+    });
+    connect(finalizeWorker, &QThread::finished, this, [this, result, mergeParts, filePath, expectedHash]()
+    {
+        finalizeWorker->wait();
+        finalizeWorker->deleteLater();
+        finalizeWorker = nullptr;
+        if (mergeParts)
+        {
+            cleanupDownloadedParts();
         }
         if (progressDialog)
         {
-            progressDialog->close();
+            progressDialog->hide();
         }
-        emit downloadFinished(false);
-        downloadReply->deleteLater();
-        downloadReply = nullptr;
-        return;
-    }
+        if (downloadCanceled)
+        {
+            QFile::remove(filePath);
+            emit downloadFinished(false);
+            return;
+        }
+        if (!result->merged)
+        {
+            IDEUpdateMessageBox::critical(nullptr, tr("保存失败"),
+                                  tr("无法保存下载的文件: %1").arg(result->mergeError));
+            emit downloadFinished(false);
+            return;
+        }
 
-    QFile file(downloadedFilePath);
-    if (!file.open(QIODevice::WriteOnly))
-    {
-        QMessageBox::critical(nullptr, tr("保存失败"),
-                              tr("无法保存下载的文件: %1").arg(file.errorString()));
-        emit downloadFinished(false);
-        downloadReply->deleteLater();
-        downloadReply = nullptr;
-        return;
-    }
-    file.write(downloadReply->readAll());
-    file.close();
-    downloadReply->deleteLater();
-    downloadReply = nullptr;
+        qDebug() << "下载完成，文件大小:" << QFileInfo(filePath).size() << "字节";
+        if (!result->opened)
+        {
+            IDEUpdateMessageBox::critical(nullptr, tr("安装失败"), tr("无法打开下载的文件进行校验"));
+            emit downloadFinished(false);
+            return;
+        }
+        if (!result->hashed)
+        {
+            IDEUpdateMessageBox::critical(nullptr, tr("校验失败"), tr("无法计算文件 SHA256 哈希值"));
+            emit downloadFinished(false);
+            return;
+        }
 
-    qDebug() << "下载完成，文件大小:" << QFileInfo(downloadedFilePath).size() << "字节";
-
-    verifyAndInstall(downloadedFilePath);
+        qDebug() << "实际 SHA256:" << result->actualSha256;
+        qDebug() << "期望 SHA256:" << expectedHash;
+        if (result->actualSha256.compare(expectedHash, Qt::CaseInsensitive) != 0)
+        {
+            IDEUpdateMessageBox::critical(nullptr, tr("安全校验失败"),
+                                  tr("下载的安装包 SHA256 校验失败！\n\n"
+                                     "文件可能已被篡改或下载不完整，更新已终止。\n"
+                                     "请手动从官网下载安装包。"));
+            QFile::remove(filePath);
+            if (progressDialog)
+            {
+                progressDialog->deleteLater();
+                progressDialog = nullptr;
+            }
+            emit downloadFinished(false);
+            return;
+        }
+        verifyAndInstall(filePath);
+    }, Qt::QueuedConnection);
+    finalizeWorker->start();
 }
 
 void UpdateManager::verifyAndInstall(const QString &filePath)
 {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly))
+    if (filePath != downloadedFilePath)
     {
-        QMessageBox::critical(nullptr, tr("安装失败"), tr("无法打开下载的文件进行校验"));
-        if (progressDialog)
-        {
-            progressDialog->close();
-        }
         emit downloadFinished(false);
         return;
     }
-
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    if (hash.addData(&file))
-    {
-        QString actualSha256 = hash.result().toHex();
-        qDebug() << "实际 SHA256:" << actualSha256;
-        qDebug() << "期望 SHA256:" << expectedSha256;
-
-        if (actualSha256.compare(expectedSha256, Qt::CaseInsensitive) != 0)
-        {
-            QMessageBox::critical(nullptr, tr("安全校验失败"),
-                                  tr("下载的安装包 SHA256 校验失败！\n\n"
-                                     "文件可能已被篡改或下载不完整，更新已终止。\n"
-                                     "请手动从官网下载安装包。"));
-            file.close();
-            QFile::remove(filePath);
-
-            if (progressDialog)
-            {
-                progressDialog->close();
-                progressDialog->deleteLater();
-progressDialog = nullptr;
-            }
-
-            emit downloadFinished(false);
-            return;
-        }
-    }
-    else
-    {
-        QMessageBox::critical(nullptr, tr("校验失败"), tr("无法计算文件 SHA256 哈希值"));
-        file.close();
-        if (progressDialog)
-        {
-            progressDialog->close();
-        }
-        emit downloadFinished(false);
-        return;
-    }
-    file.close();
 
     if (progressDialog)
     {
         progressDialog->setLabelText(tr("校验通过，准备更新..."));
         progressDialog->setValue(100);
-        progressDialog->close();
+        progressDialog->hide();
         progressDialog->deleteLater();
         progressDialog = nullptr;
     }
@@ -17244,7 +21772,8 @@ progressDialog = nullptr;
 
 void UpdateManager::downloadAndUpdate()
 {
-    if (updateAvailable && !downloadUrl.isEmpty())
+    if (updateAvailable && !downloadUrl.isEmpty() && !finalizeWorker && !downloadReply &&
+        !rangeProbeReply && downloadWorkers.isEmpty() && !sha256Reply)
     {
         fetchExpectedSha256();
     }
@@ -18520,6 +23049,56 @@ private:
 
 class CompilerIDE;
 
+class SideBarNavButton final : public fluent::basicinput::Button
+{
+public:
+    explicit SideBarNavButton(QWidget *parent = nullptr)
+        : fluent::basicinput::Button(parent)
+    {
+    }
+
+    QColor selectionColor()
+    {
+        return themeColorsRef().accentDefault;
+    }
+};
+
+class SideBarSelectionIndicator final : public QWidget
+{
+public:
+    explicit SideBarSelectionIndicator(QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFocusPolicy(Qt::NoFocus);
+        hide();
+    }
+
+    void setColor(const QColor &color)
+    {
+        if (m_color != color)
+        {
+            m_color = color;
+            update();
+        }
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        Q_UNUSED(event);
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(m_color);
+        painter.drawRoundedRect(QRectF(rect()), 1.5, 1.5);
+    }
+
+private:
+    QColor m_color;
+};
+
 class SideBarContainer : public QWidget
 {
     Q_OBJECT
@@ -18535,6 +23114,7 @@ public:
     void setFeatureVisible(const QString &name, bool visible);
     bool isFeatureVisible(const QString &name) const;
     bool isExpanded() const;
+    void collapseDisabledContent();
     int animatedWidth() const;
     void setAnimatedWidth(int width);
 
@@ -18546,10 +23126,12 @@ protected:
 
 private:
     void setupUI();
-    void updateButtonIcon(QPushButton *btn, const QString &pageName, bool dark);
+    void updateButtonIcon(fluent::basicinput::Button *btn, const QString &pageName, bool dark);
     void collapse();
     void expand();
     void updateContentClipGeometry();
+    void updateSelectionIndicator();
+    void scheduleSelectionIndicatorUpdate();
     QDockWidget *parentDockWidget() const;
 
     QMap<QString, bool> featureEnabledMap;
@@ -18557,14 +23139,18 @@ private:
     int m_currentIndex;
     QStackedWidget *contentStack;
     QVBoxLayout *navLayout;
-    QLabel *titleLabel;
-    QList<QPushButton *> navButtons;
+    fluent::textfields::Label *titleLabel;
+    QList<fluent::basicinput::Button *> navButtons;
     QStringList pageNames;
     bool currentThemeIsDark;
+    ThemeMode m_sidebarThemeMode = ThemeMode::Dark;
     QWidget *rightPart;
     QWidget *activityBar;
     QWidget *contentClip;
     QPropertyAnimation *widthAnimation;
+    SideBarSelectionIndicator *selectionIndicator = nullptr;
+    QPropertyAnimation *selectionAnimation = nullptr;
+    bool selectionUpdatePending = false;
     int m_expandedWidth;
     bool m_collapseAfterAnimation;
 };
@@ -18688,6 +23274,79 @@ void SideBarContainer::updateContentClipGeometry()
     }
 }
 
+void SideBarContainer::updateSelectionIndicator()
+{
+    if (!selectionIndicator || !selectionAnimation)
+    {
+        return;
+    }
+
+    if (m_currentIndex < 0 || m_currentIndex >= navButtons.size())
+    {
+        selectionAnimation->stop();
+        selectionIndicator->hide();
+        return;
+    }
+
+    auto *button = static_cast<SideBarNavButton *>(navButtons.at(m_currentIndex));
+    if (button->isHidden() || !button->isChecked() ||
+        !isFeatureVisible(pageNames.at(m_currentIndex)) ||
+        !isFeatureEnabled(pageNames.at(m_currentIndex)))
+    {
+        selectionAnimation->stop();
+        selectionIndicator->hide();
+        return;
+    }
+
+    const int markerHeight = qBound(1, button->height() - 8, 24);
+    const int markerX = button->layoutDirection() == Qt::RightToLeft ? button->width() - 4 : 1;
+    const QPoint markerPosition = button->mapTo(activityBar, QPoint(markerX, (button->height() - markerHeight) / 2));
+    const QRect target(markerPosition, QSize(3, markerHeight));
+
+    selectionIndicator->setColor(button->selectionColor());
+    selectionIndicator->raise();
+
+    if (selectionIndicator->isHidden() || !activityBar->isVisible())
+    {
+        selectionAnimation->stop();
+        selectionIndicator->setGeometry(target);
+        selectionIndicator->show();
+        return;
+    }
+
+    if (selectionAnimation->state() == QAbstractAnimation::Running &&
+        selectionAnimation->endValue().toRect() == target)
+    {
+        return;
+    }
+
+    const QRect start = selectionIndicator->geometry();
+    selectionAnimation->stop();
+    if (start == target)
+    {
+        return;
+    }
+
+    selectionAnimation->setStartValue(start);
+    selectionAnimation->setEndValue(target);
+    selectionAnimation->start();
+}
+
+void SideBarContainer::scheduleSelectionIndicatorUpdate()
+{
+    if (selectionUpdatePending)
+    {
+        return;
+    }
+
+    selectionUpdatePending = true;
+    QTimer::singleShot(0, this, [this]()
+    {
+        selectionUpdatePending = false;
+        updateSelectionIndicator();
+    });
+}
+
 QDockWidget *SideBarContainer::parentDockWidget() const
 {
     QWidget *candidate = parentWidget();
@@ -18707,7 +23366,10 @@ void SideBarContainer::addPage(const QString &name, QWidget *widget)
 {
     contentStack->addWidget(widget);
 
-    QPushButton *btn = new QPushButton();
+    auto *btn = new SideBarNavButton(activityBar);
+    btn->setFluentStyle(fluent::basicinput::Button::Subtle);
+    btn->setFluentSize(fluent::basicinput::Button::Small);
+    btn->setFluentLayout(fluent::basicinput::Button::IconOnly);
     btn->setCheckable(true);
     btn->setAutoExclusive(true);
     btn->setObjectName("SideBarNavBtn");
@@ -18716,7 +23378,9 @@ void SideBarContainer::addPage(const QString &name, QWidget *widget)
     btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
     btn->setToolTip(name);
+    btn->setAccessibleName(name);
     btn->setProperty("pageName", name);
+    applySnippetThemeOverrides(btn, m_sidebarThemeMode);
     btn->installEventFilter(this);
 
     QPropertyAnimation *hoverAnimation = new QPropertyAnimation(btn, "iconSize", btn);
@@ -18770,11 +23434,13 @@ void SideBarContainer::addPage(const QString &name, QWidget *widget)
                 {
                     navButtons[i]->setChecked(i == index);
                 }
+                updateSelectionIndicator();
             });
 
     navButtons.append(btn);
     pageNames.append(name);
     updateButtonIcon(btn, name, currentThemeIsDark);
+    scheduleSelectionIndicatorUpdate();
 }
 
 QString SideBarContainer::getCurrentFeatureName() const
@@ -18809,6 +23475,7 @@ void SideBarContainer::switchToFeature(const QString &name)
         {
             this->show();
         }
+        updateSelectionIndicator();
     }
 }
 
@@ -18819,26 +23486,35 @@ void SideBarContainer::setDarkTheme(bool dark)
     const QWidget *rootWindow = window();
     const bool eyeCare = !dark && rootWindow &&
                          rootWindow->property("themeMode").toInt() == static_cast<int>(ThemeMode::EyeCare);
-    QString bgColor = dark ? "#252526" : eyeCare ? "#F3E8C8" : "#F3F3F3";
-    QString borderColor = dark ? "#3C3C3C" : eyeCare ? "#C7B98E" : "#DDDDDD";
-    QString textColor = dark ? "#CCCCCC" : eyeCare ? "#3B3A32" : "#333333";
-    QString activeColor = dark ? "#37373D" : eyeCare ? "#E5D9B7" : "#FFFFFF";
+    m_sidebarThemeMode = dark ? ThemeMode::Dark : eyeCare ? ThemeMode::EyeCare : ThemeMode::Light;
+    applySnippetThemeOverrides(titleLabel, m_sidebarThemeMode);
+    titleLabel->onThemeUpdated();
+
+    const auto &colors = titleLabel->themeColorsRef();
+    const QColor background = dark ? QColor("#252526") : eyeCare ? QColor("#F3E8C8") : QColor("#F3F3F3");
+    const auto blend = [&background](const QColor &overlay)
+    {
+        const qreal alpha = overlay.alphaF();
+        return QColor::fromRgbF(background.redF() * (1.0 - alpha) + overlay.redF() * alpha,
+                                background.greenF() * (1.0 - alpha) + overlay.greenF() * alpha,
+                                background.blueF() * (1.0 - alpha) + overlay.blueF() * alpha);
+    };
+    const QString bgColor = background.name();
+    const QString borderColor = blend(colors.strokeSurface).name();
+    const QString activityColor = blend(colors.bgLayer).name();
 
     this->setStyleSheet(QString(
                             "QWidget#SideBarRoot { background-color: %1; border-right: 1px solid %2; }"
-                            "QLabel#SideBarTitle { color: %3; font-weight: bold; font-size: 11px; text-transform: uppercase; }"
-                            "QPushButton#SideBarCloseBtn { border: none; color: %3; background: transparent; font-size: 14px; }"
-                            "QPushButton#SideBarCloseBtn:hover { background-color: rgba(255,255,255,0.1); }"
-                            "QWidget#ActivityBar { background-color: %1; border-right: 1px solid %2; }"
-                            "QPushButton#SideBarNavBtn { border: none; background: transparent; padding: 10px 0; border-right: 2px solid transparent; }"
-                            "QPushButton#SideBarNavBtn:checked { background-color: %4; border-left: 3px solid #007ACC; }"
-                            "QPushButton#SideBarNavBtn:hover:!checked { background-color: rgba(255,255,255,0.05); }")
-                            .arg(bgColor, borderColor, textColor, activeColor));
+                            "QWidget#ActivityBar { background-color: %3; border-right: 1px solid %2; }")
+                            .arg(bgColor, borderColor, activityColor));
 
     for (int i = 0; i < navButtons.size(); i++)
     {
+        applySnippetThemeOverrides(navButtons[i], m_sidebarThemeMode);
+        navButtons[i]->onThemeUpdated();
         updateButtonIcon(navButtons[i], pageNames[i], dark);
     }
+    updateSelectionIndicator();
 }
 
 bool SideBarContainer::eventFilter(QObject *watched, QEvent *event)
@@ -18853,6 +23529,23 @@ bool SideBarContainer::eventFilter(QObject *watched, QEvent *event)
         return QWidget::eventFilter(watched, event);
     }
 
+    if (watched == activityBar)
+    {
+        if (event->type() == QEvent::LayoutRequest || event->type() == QEvent::Resize ||
+            event->type() == QEvent::Show || event->type() == QEvent::LayoutDirectionChange)
+        {
+            scheduleSelectionIndicatorUpdate();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    if (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
+        event->type() == QEvent::Show || event->type() == QEvent::Hide ||
+        event->type() == QEvent::LayoutDirectionChange)
+    {
+        scheduleSelectionIndicatorUpdate();
+    }
+
     QPushButton *hoverButton = qobject_cast<QPushButton *>(watched);
     QPropertyAnimation *hoverAnimation = hoverButton
                                              ? hoverButton->findChild<QPropertyAnimation *>("SideBarHoverAnimation")
@@ -18860,7 +23553,7 @@ bool SideBarContainer::eventFilter(QObject *watched, QEvent *event)
 
     if (event->type() == QEvent::Enter)
     {
-        for (QPushButton *btn : navButtons)
+        for (fluent::basicinput::Button *btn : navButtons)
         {
             if (btn != watched)
             {
@@ -18889,7 +23582,7 @@ bool SideBarContainer::eventFilter(QObject *watched, QEvent *event)
     }
     else if (event->type() == QEvent::MouseButtonPress)
     {
-        QPushButton *btn = qobject_cast<QPushButton *>(watched);
+        auto *btn = qobject_cast<fluent::basicinput::Button *>(watched);
         if (btn && navButtons.contains(btn))
         {
             QString name = btn->property("pageName").toString();
@@ -18923,6 +23616,12 @@ void SideBarContainer::setupUI()
     navLayout->setSpacing(0);
     navLayout->setAlignment(Qt::AlignTop);
 
+    selectionIndicator = new SideBarSelectionIndicator(activityBar);
+    selectionAnimation = new QPropertyAnimation(selectionIndicator, "geometry", this);
+    selectionAnimation->setDuration(220);
+    selectionAnimation->setEasingCurve(QEasingCurve::OutCubic);
+    activityBar->installEventFilter(this);
+
     contentClip = new QWidget;
     contentClip->setObjectName("SideBarContentClip");
     contentClip->setMinimumWidth(0);
@@ -18938,8 +23637,10 @@ void SideBarContainer::setupUI()
     header->setFixedHeight(24);
     QHBoxLayout *headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(15, 4, 5, 0);
-    titleLabel = new QLabel("SIDEBAR");
+    titleLabel = new fluent::textfields::Label(QStringLiteral("SIDEBAR"), header);
     titleLabel->setObjectName("SideBarTitle");
+    titleLabel->setFluentTypography(Typography::FontRole::BodyStrong);
+    titleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     titleLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     headerLayout->addWidget(titleLabel, 0, Qt::AlignTop);
     headerLayout->addStretch();
@@ -18956,7 +23657,7 @@ void SideBarContainer::setupUI()
     collapse();
 }
 
-void SideBarContainer::updateButtonIcon(QPushButton *btn, const QString &pageName, bool dark)
+void SideBarContainer::updateButtonIcon(fluent::basicinput::Button *btn, const QString &pageName, bool dark)
 {
     QString suffix = dark ? "dark" : "light";
     QString prefix;
@@ -18988,10 +23689,6 @@ void SideBarContainer::updateButtonIcon(QPushButton *btn, const QString &pageNam
     else if (pageName == "对拍器")
     {
         prefix = "comparator";
-    }
-    else if (pageName == "AI 助手")
-    {
-        prefix = "ai";
     }
     else if (pageName == "洛谷题目爬取器")
     {
@@ -19058,6 +23755,7 @@ void SideBarContainer::updateButtonIcon(QPushButton *btn, const QString &pageNam
     if (QFile::exists(iconPath))
     {
         QIcon icon(iconPath);
+        btn->setFluentLayout(fluent::basicinput::Button::IconOnly);
         btn->setIcon(icon);
         btn->setIconSize(QSize(20, 20));
         btn->setText("");
@@ -19080,12 +23778,14 @@ void SideBarContainer::updateButtonIcon(QPushButton *btn, const QString &pageNam
         painter.drawLine(QPointF(24, 27), QPointF(19, 22));
         painter.drawLine(QPointF(26, 21), QPointF(21, 16));
         painter.end();
+        btn->setFluentLayout(fluent::basicinput::Button::IconOnly);
         btn->setIcon(QIcon(pixmap));
         btn->setIconSize(QSize(21, 21));
         btn->setText(QString());
     }
     else
     {
+        btn->setFluentLayout(fluent::basicinput::Button::TextOnly);
         btn->setText(pageName);
         btn->setIcon(QIcon());
     }
@@ -19094,25 +23794,40 @@ void SideBarContainer::updateButtonIcon(QPushButton *btn, const QString &pageNam
 void SideBarContainer::setFeatureEnabled(const QString &name, bool enabled)
 {
     featureEnabledMap[name] = enabled;
+    const int pageIndex = pageNames.indexOf(name);
+    if (pageIndex >= 0 && contentStack->widget(pageIndex))
+    {
+        contentStack->widget(pageIndex)->setEnabled(enabled);
+    }
     for (int i = 0; i < pageNames.size(); ++i)
     {
         if (pageNames[i] == name)
         {
-            QPushButton *btn = navButtons[i];
+            fluent::basicinput::Button *btn = navButtons[i];
             if (!enabled)
             {
-                btn->setCheckable(false);
+                btn->setAutoExclusive(false);
                 btn->setChecked(false);
-                btn->setStyleSheet("QPushButton { opacity: 0.5; }");
+                btn->setAutoExclusive(true);
+                btn->setCheckable(false);
+                auto *opacity = new QGraphicsOpacityEffect(btn);
+                opacity->setOpacity(0.5);
+                btn->setGraphicsEffect(opacity);
             }
             else
             {
                 btn->setCheckable(true);
-                btn->setStyleSheet("");
+                btn->setGraphicsEffect(nullptr);
             }
             break;
         }
     }
+    updateSelectionIndicator();
+}
+
+void SideBarContainer::collapseDisabledContent()
+{
+    collapse();
 }
 
 bool SideBarContainer::isFeatureEnabled(const QString &name) const
@@ -19130,6 +23845,8 @@ void SideBarContainer::setFeatureVisible(const QString &name, bool visible)
 
     featureVisibleMap[name] = visible;
     navButtons.at(index)->setVisible(visible);
+    updateSelectionIndicator();
+    scheduleSelectionIndicatorUpdate();
 }
 
 bool SideBarContainer::isFeatureVisible(const QString &name) const
@@ -19164,7 +23881,7 @@ void SideBarContainer::collapse()
             }
         }
 
-        for (QPushButton *btn : navButtons)
+        for (fluent::basicinput::Button *btn : navButtons)
         {
             btn->setAutoExclusive(false);
             btn->setChecked(false);
@@ -19175,6 +23892,7 @@ void SideBarContainer::collapse()
         }
 
         m_currentIndex = -1;
+        updateSelectionIndicator();
         m_collapseAfterAnimation = true;
         rightPart->show();
 
@@ -19350,8 +24068,6 @@ QString memoryLimitToString(int kb)
 QString preprocessForCopy(const QString &text)
 {
     QString result = text;
-    QRegularExpression antiAiRegex(R"(::anti-ai\[(.*?)\])");
-    result.replace(antiAiRegex, "\\1");
     return result;
 }
 
@@ -19612,8 +24328,6 @@ QString convertMarkdownTableToHtml(const QString &markdownTable)
 QString preprocessLuoguMarkdown(const QString &input)
 {
     QString result = input;
-    QRegularExpression antiAiHideRegex(R"(::anti-ai\[(.*?)\])");
-    result.replace(antiAiHideRegex, "");
 
     QRegularExpression tableBlockRegex(R"(::cute-table\{tuack\}\s*\n((?:\|[^\n]*\n?)+))");
     QRegularExpressionMatchIterator it = tableBlockRegex.globalMatch(result);
@@ -19689,10 +24403,6 @@ QString buildProblemHtml(const QString &fullTitle,
                          const QJsonArray &samples,
                          const QString &hint)
 {
-    auto hideAntiAi = [](QString text) -> QString
-    {
-        return text.replace(QRegularExpression(R"(::anti-ai\[.*?\])"), "");
-    };
 
     auto processCuteTables = [](QString text) -> QString
     {
@@ -19744,11 +24454,11 @@ QString buildProblemHtml(const QString &fullTitle,
         return out.join('\n');
     };
 
-    QString bgProcessed = processPlainTables(processCuteTables(hideAntiAi(background)));
-    QString descProcessed = processPlainTables(processCuteTables(hideAntiAi(description)));
-    QString inProcessed = processPlainTables(processCuteTables(hideAntiAi(inputFormat)));
-    QString outProcessed = processPlainTables(processCuteTables(hideAntiAi(outputFormat)));
-    QString hintProcessed = processPlainTables(processCuteTables(hideAntiAi(hint)));
+    QString bgProcessed = processPlainTables(processCuteTables(background));
+    QString descProcessed = processPlainTables(processCuteTables(description));
+    QString inProcessed = processPlainTables(processCuteTables(inputFormat));
+    QString outProcessed = processPlainTables(processCuteTables(outputFormat));
+    QString hintProcessed = processPlainTables(processCuteTables(hint));
 
     QString bgJs = escapeForJsString(bgProcessed);
     QString descJs = escapeForJsString(descProcessed);
@@ -20532,6 +25242,11 @@ class LuoguFetcherWidget : public QWidget
     Q_OBJECT
 public:
     explicit LuoguFetcherWidget(CompilerIDE *ide, QWidget *parent = nullptr);
+    void setTheme(ThemeMode mode);
+    bool isBusy() const
+    {
+        return m_isLoading;
+    }
 
 private slots:
     void onFetchClicked();
@@ -20539,6 +25254,9 @@ private slots:
 
 private:
     void fetchProblem(const QUrl &url);
+    void applyWebTheme();
+    void setThemedHtml(QString html, const QUrl &baseUrl = QUrl());
+    ThemeMode m_themeMode = ThemeMode::Dark;
     QPointer<QWebEnginePage> m_currentPage;
     CompilerIDE *mainWindow;
     QWebEngineView *view;
@@ -20549,49 +25267,6 @@ private:
     bool m_isLoading;
 };
 
-class DeepSeekAssistantWidget : public QWidget
-{
-    Q_OBJECT
-public:
-    explicit DeepSeekAssistantWidget(QWidget *parent = nullptr);
-
-private:
-    QWebEngineView *view;
-    QWebEngineProfile *profile;
-    QString profileStoragePath;
-};
-
-DeepSeekAssistantWidget::DeepSeekAssistantWidget(QWidget *parent)
-    : QWidget(parent)
-{
-    profileStoragePath = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/DeepSeekProfile";
-    QDir().mkpath(profileStoragePath);
-
-    profile = new QWebEngineProfile(profileStoragePath, this);
-    profile->setPersistentStoragePath(profileStoragePath);
-    profile->setPersistentCookiesPolicy(QWebEngineProfile::ForcePersistentCookies);
-
-    view = new QWebEngineView(profile, this);
-    view->setUrl(QUrl("https://chat.deepseek.com/"));
-    view->setZoomFactor(0.87);
-
-    connect(view->page(), &QWebEnginePage::permissionRequested,
-            this, [this](QWebEnginePermission permission)
-            {
-                if (permission.permissionType() == QWebEnginePermission::PermissionType::ClipboardReadWrite)
-                {
-                    permission.grant();
-                }
-                else
-                {
-                    permission.deny();
-                }
-            });
-
-    QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(view);
-}
 
 // 对拍器
 class CheckerWidget : public QWidget
@@ -20601,6 +25276,10 @@ public:
     explicit CheckerWidget(CompilerIDE *ide, QWidget *parent = nullptr);
     ~CheckerWidget();
     void setTheme(bool dark);
+    bool isBusy() const
+    {
+        return state == Compiling || state == RunningData || state == RunningStd || state == RunningSol;
+    }
 
 private slots:
     void onBrowseStd();
@@ -20757,6 +25436,10 @@ public:
     explicit InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent = nullptr);
     ~InteractiveJudgeWidget() override;
     void setTheme(ThemeMode mode);
+    bool isBusy() const
+    {
+        return m_phase != Phase::Idle && m_phase != Phase::Finished;
+    }
 
 private:
     enum class Phase
@@ -20792,15 +25475,16 @@ private:
     QLineEdit *m_arguments = nullptr;
     QComboBox *m_mode = nullptr;
     QSpinBox *m_timeLimit = nullptr;
-    QPushButton *m_startButton = nullptr;
-    QPushButton *m_stopButton = nullptr;
-    QPushButton *m_clearButton = nullptr;
-    QProgressBar *m_progress = nullptr;
+    fluent::basicinput::Button *m_startButton = nullptr;
+    fluent::basicinput::Button *m_stopButton = nullptr;
+    fluent::basicinput::Button *m_clearButton = nullptr;
+    fluent::status_info::ProgressBar *m_progress = nullptr;
+    QLabel *m_casePercent = nullptr;
     QLabel *m_verdict = nullptr;
     QLabel *m_details = nullptr;
     QLabel *m_caseStatus = nullptr;
     QLabel *m_information = nullptr;
-    QPlainTextEdit *m_transcript = nullptr;
+    QTextEdit *m_transcript = nullptr;
     QTimer *m_watchdog = nullptr;
     QTimer *m_flushTimer = nullptr;
     QProcess *m_compiler = nullptr;
@@ -20917,14 +25601,16 @@ protected:
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void changeEvent(QEvent *event) override;
     QMenu *createPopupMenu() override;
 
 private:
+    void formatWithExternalEngine(CodeEditor *editor, const CodeFormatPreferences &preferences);
     QStringList recentFiles;
     int untitledCounter;
     bool isEasyXProject = false;
     QMap<QWidget *, bool> editorEasyXFlags;
-    bool competitionMode;
+    bool competitionMode = false;
     QTimer *competitionTimer = nullptr;
     QLabel *timerLabel = nullptr;
     int timerSeconds;
@@ -20933,11 +25619,9 @@ private:
     QWidget *competitionWidget = nullptr;
     QAction *debugPanelAct = nullptr;
     bool comp_disableCodeCompletion;
-    bool comp_disableDeepSeek;
-    bool originalDeepSeekVisible;
-    bool comp_disableAutoBrackets;
-    bool comp_disableAutoQuotes;
-    bool comp_disableAutoIndent;
+    bool comp_disableAutoBrackets = false;
+    bool comp_disableAutoQuotes = false;
+    bool comp_disableAutoIndent = false;
     QAction *competitionModeAct = nullptr;
     QAction *startCountdownAct = nullptr;
     QAction *startStopwatchAct = nullptr;
@@ -20948,8 +25632,8 @@ private:
     bool warningVisible;
     HANDLE hProcess = NULL;
     QTabWidget *tabWidget = nullptr;
-    QPlainTextEdit *outputEdit = nullptr;
-    QTableWidget *errorTableWidget = nullptr;
+    QTextEdit *outputEdit = nullptr;
+    IDEFluentErrorTable *errorTableWidget = nullptr;
     QDockWidget *outputDock = nullptr;
     QDockWidget *errorDock = nullptr;
     ProjectManager *projectManager = nullptr;
@@ -21020,10 +25704,10 @@ private:
     QCheckBox *caseSensitiveCheck = nullptr;
     QCheckBox *wholeWordCheck = nullptr;
     QCheckBox *regexCheck = nullptr;
-    QPushButton *findNextButton = nullptr;
-    QPushButton *findPrevButton = nullptr;
-    QPushButton *replaceButton = nullptr;
-    QPushButton *replaceAllButton = nullptr;
+    fluent::basicinput::Button *findNextButton = nullptr;
+    fluent::basicinput::Button *findPrevButton = nullptr;
+    fluent::basicinput::Button *replaceButton = nullptr;
+    fluent::basicinput::Button *replaceAllButton = nullptr;
     QLineEdit *replaceEdit = nullptr;
     bool isHidingPanel;
     struct ManagedRunTask
@@ -21051,20 +25735,7 @@ private:
     QDockWidget *diagnosticsDock = nullptr;
     QWidget *diagnosticsWidget = nullptr;
     QTimer *diagnosticsTimer = nullptr;
-    QTableWidget *taskManagerTable = nullptr;
-    QLabel *taskManagerSummaryLabel = nullptr;
-    QLabel *taskManagerTaskValueLabel = nullptr;
-    QLabel *taskManagerWindowValueLabel = nullptr;
-    QLabel *taskManagerProcessValueLabel = nullptr;
-    QLabel *taskManagerMemoryValueLabel = nullptr;
-    QLabel *taskManagerLiveLabel = nullptr;
-    QLabel *taskManagerEmptyTitleLabel = nullptr;
-    QLabel *taskManagerEmptyDescriptionLabel = nullptr;
-    QLineEdit *taskManagerSearchEdit = nullptr;
-    QStackedWidget *taskManagerContentStack = nullptr;
-    QPushButton *taskManagerRefreshButton = nullptr;
-    QPushButton *taskManagerEndButton = nullptr;
-    QPushButton *taskManagerDetailsButton = nullptr;
+    TaskManagerPanel *taskManagerPanel = nullptr;
     QMap<DWORD, ManagedRunTask> managedRunTasks;
     QLabel *cpuUsageLabel = nullptr;
     QLabel *memoryUsageLabel = nullptr;
@@ -21182,6 +25853,7 @@ private:
     QValueAxis *memoryAxisY = nullptr;
     QString defaultNormalTemplate;
     QString defaultEasyXTemplate;
+    QString defaultMarkdownTemplate = QStringLiteral("# 新建 Markdown 文档\n\n在此输入内容...\n");
     QAction *templateSettingsAct = nullptr;
     QTextCharFormat defaultFormat;
     QTextCharFormat successFormat;
@@ -21235,14 +25907,15 @@ private:
     };
     QList<TestResult> testResults;
     QAction *formatCodeAct = nullptr;
+    QAction *formatCodeSettingsAct = nullptr;
+    bool externalFormatRunning = false;
     QString lastCompiledFile;
     QDockWidget *luoguDock = nullptr;
     QAction *luoguAct = nullptr;
+    LuoguFetcherWidget *luoguFetcher = nullptr;
     QFont editorFont;
     SideBarContainer *rightSidebar = nullptr;
     CalculatorWidget *calculatorWidget = nullptr;
-    QDockWidget *aiDock = nullptr;
-    QAction *aiAct = nullptr;
     QPointer<QProcess> m_tempCompileProcess;
     bool m_isTempCompiling = false;
     QStringList sidebarFeatureNames;
@@ -21287,6 +25960,13 @@ private:
     void updateTimerDisplay();
 
     void applyCompetitionModeSettings();
+    void applyEditorCompetitionSettings(CodeEditor *editor);
+    bool competitionFeatureBlocked(const QString &name) const;
+    QStringList comp_disabledExtraFeatures;
+    bool comp_restoreCompanion = false;
+    bool comp_originalTerminalEnabled = true;
+    bool comp_originalFormatEnabled = true;
+    bool comp_originalProjectEnabled = true;
     void restoreNormalModeSettings();
     bool isCompetitionMode() const
     {
@@ -21448,13 +26128,9 @@ private:
     void saveTemplateSettings();
     void appendColoredText(const QString &text, const QColor &color)
     {
-        QTextCursor cursor = outputEdit->textCursor();
         QTextCharFormat format;
         format.setForeground(color);
-        cursor.movePosition(QTextCursor::End);
-        cursor.setCharFormat(format);
-        cursor.insertText(text);
-        resetOutputFormat();
+        appendIDEOutputLine(outputEdit, text, format);
     }
     QColor getSuccessColor() const
     {
@@ -21566,21 +26242,14 @@ private:
     }
     void appendColoredText(const QString &text, const QTextCharFormat &format)
     {
-        QTextCursor cursor = outputEdit->textCursor();
-        cursor.movePosition(QTextCursor::End);
-        cursor.setCharFormat(format);
-        cursor.insertText(text + "\n");
-        cursor.setCharFormat(defaultFormat);
-        outputEdit->setTextCursor(cursor);
+        appendIDEOutputLine(outputEdit, text, format);
     }
     void appendDefaultText(const QString &text)
     {
-        QTextCursor cursor = outputEdit->textCursor();
-        cursor.movePosition(QTextCursor::End);
-        cursor.setCharFormat(defaultFormat);
-        cursor.insertText(text + "\n");
+        appendIDEOutputLine(outputEdit, text, defaultFormat);
     }
     QString detectFileEncoding(const QString &filePath);
+    void updateNativeTitleBarTheme();
     void updateComboBoxStyles();
     void applyGlobalMenuStyle();
 
@@ -21625,11 +26294,12 @@ private slots:
     void resetZoom();
     void showCompetitionModeDialog();
     void startCompetitionMode(bool countdown, int minutes,
-                              bool disableCodeCompletion, bool disableAISuggestions,
+                              bool disableCodeCompletion,
                               bool disableAutoBrackets, bool disableAutoQuotes,
                               bool disableAutoIndent,
                               bool disableTerminal, bool disableSnippets,
-                              bool disableDiagnostics, bool disableProjectManager);
+                              bool disableDiagnostics, bool disableProjectManager,
+                              const QStringList &disabledExtraFeatures);
     void stopCompetitionMode();
     void updateTimer();
     void startCountdownTimer();
@@ -21706,6 +26376,7 @@ private slots:
     void silentCompileForTest();
     void onSilentCompileFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void formatAllCode();
+    void showCodeFormatSettings();
     void changeOptimizationLevel(int index);
 };
 
@@ -21720,8 +26391,6 @@ CompilerIDE::CompilerIDE()
       debugDock(nullptr),
       debugWidget(nullptr),
       debugTabs(nullptr),
-      comp_disableDeepSeek(false),
-      originalDeepSeekVisible(false),
       debugOutput(nullptr),
       breakpointsTable(nullptr),
       variablesTree(nullptr),
@@ -21862,12 +26531,12 @@ CompilerIDE::CompilerIDE()
 
     connect(debugger, &Debugger::breakpointHit, this, [this](const QString &file, int line, const QString &function)
             {
-                outputEdit->appendPlainText(tr("断点命中: %1 第 %2 行").arg(file).arg(line));
+                appendIDEOutputLine(outputEdit, tr("断点命中: %1 第 %2 行").arg(file).arg(line));
             });
 
     connect(debugger, &Debugger::outputReceived, this, [this](const QString &output)
             {
-                outputEdit->appendPlainText(tr("[调试] ") + output);
+                appendIDEOutputLine(outputEdit, tr("[调试] ") + output);
             });
 
     connect(debugger, &Debugger::variablesUpdated,
@@ -21885,6 +26554,11 @@ CompilerIDE::CompilerIDE()
                 if (editor)
                 {
                     editor->insertPlainText(code);
+                    editor->setFocus();
+                }
+                else
+                {
+                    showFloatingMessage(tr("请先打开或新建一个代码文件"), 2200, true);
                 }
             });
 
@@ -21936,7 +26610,6 @@ CompilerIDE::CompilerIDE()
     isCountdown = false;
 
     comp_disableCodeCompletion = true;
-    comp_disableDeepSeek = true;
     comp_disableAutoBrackets = false;
     comp_disableAutoQuotes = false;
     comp_disableAutoIndent = false;
@@ -21977,7 +26650,10 @@ CompilerIDE::CompilerIDE()
             {
                 QTimer::singleShot(0, this, [this, visible]()
                                    {
-                                       luoguAct->setChecked(visible);
+                                       if (luoguAct)
+                                       {
+                                           luoguAct->setChecked(visible);
+                                       }
                                    });
             });
 
@@ -22037,29 +26713,13 @@ CompilerIDE::CompilerIDE()
     checkerDock->setVisible(false);
     addDockWidget(Qt::RightDockWidgetArea, checkerDock);
 
-    aiDock = new QDockWidget(tr("DeepSeek AI 助手"), this);
-    aiDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    aiDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
-    DeepSeekAssistantWidget *aiWidget = new DeepSeekAssistantWidget(aiDock);
-aiDock->setWidget(aiWidget);
-    aiDock->setVisible(false);
-    addDockWidget(Qt::RightDockWidgetArea, aiDock);
-
-    resizeDocks({aiDock}, {500}, Qt::Horizontal);
-
-    connect(aiDock, &QDockWidget::visibilityChanged, this, [this](bool visible)
-            {
-                QTimer::singleShot(0, this, [this, visible]()
-                                   {
-                                       aiAct->setChecked(visible);
-                                   });
-            });
 
     luoguDock = new QDockWidget(tr("洛谷题目爬取器"), this);
     luoguDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     luoguDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
-    LuoguFetcherWidget *fetcher = new LuoguFetcherWidget(this, luoguDock);
-    luoguDock->setWidget(fetcher);
+    luoguFetcher = new LuoguFetcherWidget(this, luoguDock);
+    luoguFetcher->setTheme(themeMode);
+    luoguDock->setWidget(luoguFetcher);
     luoguDock->setVisible(false);
     addDockWidget(Qt::RightDockWidgetArea, luoguDock);
 
@@ -22103,7 +26763,6 @@ aiDock->setWidget(aiWidget);
             diagnosticsDock,
             snippetDock,
             checkerDock,
-            aiDock,
             luoguDock,
             sampleTesterDock};
     rightDocks.removeAll(nullptr);
@@ -22163,7 +26822,6 @@ aiDock->setWidget(aiWidget);
             {tr("任务管理器"), diagnosticsDock->widget()},
             {tr("代码片段"), snippetManager},
             {tr("对拍器"), checkerWidget},
-            {tr("AI 助手"), aiDock->widget()},
             {tr("洛谷题目爬取器"), luoguDock->widget()},
             {tr("数据评测器"), sampleTesterWidget},
             {tr("交互题检查"), interactiveJudgeWidget},
@@ -22296,6 +26954,13 @@ void CompilerIDE::setTheme(ThemeMode mode)
 
     const bool dark = mode == ThemeMode::Dark;
     const bool eyeCare = mode == ThemeMode::EyeCare;
+
+    FluentTitleBarThemeController::setThemeMode(mode);
+
+    if (snippetManager)
+    {
+        snippetManager->setThemeMode(mode);
+    }
 
     initTextFormats();
 
@@ -22811,6 +27476,11 @@ void CompilerIDE::setTheme(ThemeMode mode)
         calculatorWidget->setTheme(mode);
     }
 
+    if (luoguFetcher)
+    {
+        luoguFetcher->setTheme(mode);
+    }
+
     updateCompetitiveCompanionPanelStyle(darkTheme);
     updateSampleTesterStyle(darkTheme);
     applyTaskManagerTheme();
@@ -22824,8 +27494,15 @@ void CompilerIDE::setTheme(ThemeMode mode)
         interactiveJudgeWidget->setTheme(mode);
     }
 
+    if (projectManager)
+    {
+        projectManager->setTheme(mode);
+    }
+
     if (outputEdit)
     {
+        applySnippetThemeOverrides(outputDock->widget(), mode);
+        compactIDEOutputBlocks(outputEdit);
         struct OutputColorRange
         {
             int position;
@@ -22902,6 +27579,8 @@ void CompilerIDE::setTheme(ThemeMode mode)
         }
 
         QHeaderView *header = errorTableWidget->horizontalHeader();
+        applySnippetThemeOverrides(errorTableWidget, mode);
+        errorTableWidget->onThemeUpdated();
         header->setStretchLastSection(true);
         header->setSectionResizeMode(3, QHeaderView::Stretch);
         errorTableWidget->viewport()->update();
@@ -22910,11 +27589,26 @@ void CompilerIDE::setTheme(ThemeMode mode)
 
     updateComboBoxStyles();
     applyGlobalMenuStyle();
+    FluentTitleBarThemeController::refreshAll();
     if (competitionMode && timerLabel)
     {
         updateTimerDisplay();
     }
     update();
+}
+
+void CompilerIDE::updateNativeTitleBarTheme()
+{
+    FluentTitleBarThemeController::apply(this);
+}
+
+void CompilerIDE::changeEvent(QEvent *event)
+{
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::ActivationChange || event->type() == QEvent::WindowStateChange)
+    {
+        updateNativeTitleBarTheme();
+    }
 }
 
 void CompilerIDE::updateComboBoxStyles()
@@ -22943,6 +27637,44 @@ void CompilerIDE::updateComboBoxStyles()
     {
         optimizationCombo->setStyleSheet(style);
     }
+
+    const QJsonObject overrides = ideChromeOverrides(themeMode, QApplication::palette());
+    const auto refresh = [this, &overrides](QWidget *widget)
+    {
+        if (!widget)
+        {
+            return;
+        }
+        QList<QWidget *> controls = widget->findChildren<QWidget *>();
+        controls.prepend(widget);
+        for (QWidget *control : controls)
+        {
+            auto *element = dynamic_cast<fluent::FluentElement *>(control);
+            if (!element)
+            {
+                continue;
+            }
+            element->setThemeOverrides(overrides);
+            if (dynamic_cast<fluent::basicinput::ComboBox *>(control))
+            {
+                control->setProperty("compilerIdeFluentThemeMode", static_cast<int>(themeMode));
+                control->setFont(QApplication::font("QComboBox"));
+            }
+            else if (dynamic_cast<fluent::basicinput::Button *>(control))
+            {
+                control->setFont(QApplication::font("QToolButton"));
+            }
+            else if (dynamic_cast<fluent::textfields::Label *>(control))
+            {
+                control->setFont(QApplication::font("QLabel"));
+            }
+        }
+    };
+    refresh(menuBar());
+    refresh(fileToolBar);
+    refresh(editToolBar);
+    refresh(buildToolBar);
+    refresh(viewToolBar);
 }
 
 void CompilerIDE::applyGlobalMenuStyle()
@@ -23287,225 +28019,19 @@ void CompilerIDE::createDiagnosticsDock()
     diagnosticsDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
     diagnosticsDock->setMinimumWidth(360);
 
-    diagnosticsWidget = new QWidget;
-    diagnosticsWidget->setObjectName("TaskManagerRoot");
-
-    QVBoxLayout *mainLayout = new QVBoxLayout(diagnosticsWidget);
-    mainLayout->setContentsMargins(14, 14, 14, 14);
-    mainLayout->setSpacing(12);
-
-    QHBoxLayout *titleLayout = new QHBoxLayout;
-    titleLayout->setContentsMargins(2, 0, 2, 0);
-    titleLayout->setSpacing(10);
-
-    QVBoxLayout *titleTextLayout = new QVBoxLayout;
-    titleTextLayout->setContentsMargins(0, 0, 0, 0);
-    titleTextLayout->setSpacing(2);
-
-    QLabel *titleLabel = new QLabel(tr("进程"), diagnosticsWidget);
-    titleLabel->setObjectName("TaskManagerTitle");
-
-    taskManagerSummaryLabel = new QLabel(tr("仅显示由 Compiler IDE 启动的任务"), diagnosticsWidget);
-    taskManagerSummaryLabel->setObjectName("TaskManagerSubtitle");
-    taskManagerSummaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    titleTextLayout->addWidget(titleLabel);
-    titleTextLayout->addWidget(taskManagerSummaryLabel);
-
-    taskManagerLiveLabel = new QLabel(tr("●  实时"), diagnosticsWidget);
-    taskManagerLiveLabel->setObjectName("TaskManagerLiveBadge");
-    taskManagerLiveLabel->setAlignment(Qt::AlignCenter);
-    taskManagerLiveLabel->setToolTip(tr(""));
-
-    titleLayout->addLayout(titleTextLayout, 1);
-    titleLayout->addWidget(taskManagerLiveLabel, 0, Qt::AlignTop);
-
-    QGridLayout *metricsLayout = new QGridLayout;
-    metricsLayout->setContentsMargins(0, 0, 0, 0);
-    metricsLayout->setHorizontalSpacing(8);
-    metricsLayout->setVerticalSpacing(8);
-
-    auto createMetricCard = [this](const QString &caption, QLabel **valueLabel) -> QFrame *
-    {
-        QFrame *card = new QFrame(diagnosticsWidget);
-        card->setObjectName("TaskManagerMetricCard");
-        card->setMinimumHeight(72);
-
-        QVBoxLayout *layout = new QVBoxLayout(card);
-        layout->setContentsMargins(12, 10, 12, 10);
-        layout->setSpacing(2);
-
-        QLabel *captionLabel = new QLabel(caption, card);
-        captionLabel->setObjectName("TaskManagerMetricCaption");
-
-        QLabel *value = new QLabel("0", card);
-        value->setObjectName("TaskManagerMetricValue");
-        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-        layout->addWidget(captionLabel);
-        layout->addWidget(value);
-        layout->addStretch();
-
-        *valueLabel = value;
-        return card;
-    };
-
-    metricsLayout->addWidget(createMetricCard(tr("应用"), &taskManagerTaskValueLabel), 0, 0);
-    metricsLayout->addWidget(createMetricCard(tr("活动窗口"), &taskManagerWindowValueLabel), 0, 1);
-    metricsLayout->addWidget(createMetricCard(tr("进程"), &taskManagerProcessValueLabel), 1, 0);
-    metricsLayout->addWidget(createMetricCard(tr("内存"), &taskManagerMemoryValueLabel), 1, 1);
-    metricsLayout->setColumnStretch(0, 1);
-    metricsLayout->setColumnStretch(1, 1);
-
-    QHBoxLayout *searchLayout = new QHBoxLayout;
-    searchLayout->setContentsMargins(0, 0, 0, 0);
-    searchLayout->setSpacing(8);
-
-    taskManagerSearchEdit = new QLineEdit(diagnosticsWidget);
-    taskManagerSearchEdit->setObjectName("TaskManagerSearchEdit");
-    taskManagerSearchEdit->setPlaceholderText(tr("搜索名称、PID 或窗口标题"));
-    taskManagerSearchEdit->setClearButtonEnabled(true);
-
-    taskManagerRefreshButton = new QPushButton(tr("刷新"), diagnosticsWidget);
-    taskManagerRefreshButton->setObjectName("TaskManagerSecondaryButton");
-    QPixmap refreshPixmap(18, 18);
-    refreshPixmap.fill(Qt::transparent);
-    QPainter refreshPainter(&refreshPixmap);
-    refreshPainter.setRenderHint(QPainter::Antialiasing, true);
-    QPen refreshPen(QColor("#5B9BFF"), 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    refreshPainter.setPen(refreshPen);
-    QRectF refreshRect(3.5, 3.5, 11, 11);
-    refreshPainter.drawArc(refreshRect, 45 * 16, 250 * 16);
-    QPolygonF refreshArrow;
-    refreshArrow << QPointF(13.8, 3.8) << QPointF(15.5, 8.2) << QPointF(11.1, 7.2);
-    refreshPainter.setBrush(QColor("#5B9BFF"));
-    refreshPainter.setPen(Qt::NoPen);
-    refreshPainter.drawPolygon(refreshArrow);
-    refreshPainter.end();
-    taskManagerRefreshButton->setIcon(QIcon(refreshPixmap));
-    taskManagerRefreshButton->setToolTip(tr("立即刷新任务列表"));
-
-    searchLayout->addWidget(taskManagerSearchEdit, 1);
-    searchLayout->addWidget(taskManagerRefreshButton);
-
-    taskManagerContentStack = new QStackedWidget(diagnosticsWidget);
-    taskManagerContentStack->setObjectName("TaskManagerContentStack");
-
-    taskManagerTable = new QTableWidget(diagnosticsWidget);
-    taskManagerTable->setObjectName("TaskManagerTable");
-    taskManagerTable->setColumnCount(7);
-    taskManagerTable->setHorizontalHeaderLabels(QStringList()
-                                                << tr("名称")
-                                                << tr("PID")
-                                                << tr("窗口")
-                                                << tr("进程")
-                                                << tr("内存")
-                                                << tr("启动时间")
-                                                << tr("状态"));
-    taskManagerTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    taskManagerTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    taskManagerTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    taskManagerTable->setAlternatingRowColors(false);
-    taskManagerTable->setSortingEnabled(false);
-    taskManagerTable->setWordWrap(false);
-    taskManagerTable->setShowGrid(false);
-    taskManagerTable->setFocusPolicy(Qt::StrongFocus);
-    taskManagerTable->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-    taskManagerTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    taskManagerTable->setCornerButtonEnabled(false);
-    taskManagerTable->verticalHeader()->setVisible(false);
-    taskManagerTable->verticalHeader()->setDefaultSectionSize(38);
-    taskManagerTable->horizontalHeader()->setMinimumSectionSize(58);
-    taskManagerTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    taskManagerTable->horizontalHeader()->setStretchLastSection(false);
-    taskManagerTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    taskManagerTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    taskManagerTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    taskManagerTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    taskManagerTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    taskManagerTable->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    taskManagerTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-
-    QWidget *emptyPage = new QWidget(diagnosticsWidget);
-    emptyPage->setObjectName("TaskManagerEmptyPage");
-    QVBoxLayout *emptyLayout = new QVBoxLayout(emptyPage);
-    emptyLayout->setContentsMargins(24, 24, 24, 24);
-    emptyLayout->setSpacing(8);
-    emptyLayout->addStretch();
-
-    QLabel *emptyIconLabel = new QLabel(emptyPage);
-    emptyIconLabel->setObjectName("TaskManagerEmptyIcon");
-    emptyIconLabel->setAlignment(Qt::AlignCenter);
-    emptyIconLabel->setPixmap(style()->standardIcon(QStyle::SP_ComputerIcon).pixmap(42, 42));
-
-    taskManagerEmptyTitleLabel = new QLabel(tr("没有正在运行的任务"), emptyPage);
-    taskManagerEmptyTitleLabel->setObjectName("TaskManagerEmptyTitle");
-    taskManagerEmptyTitleLabel->setAlignment(Qt::AlignCenter);
-
-    taskManagerEmptyDescriptionLabel = new QLabel(tr(""), emptyPage);
-    taskManagerEmptyDescriptionLabel->setObjectName("TaskManagerEmptyDescription");
-    taskManagerEmptyDescriptionLabel->setAlignment(Qt::AlignCenter);
-    taskManagerEmptyDescriptionLabel->setWordWrap(true);
-
-    emptyLayout->addWidget(emptyIconLabel);
-    emptyLayout->addWidget(taskManagerEmptyTitleLabel);
-    emptyLayout->addWidget(taskManagerEmptyDescriptionLabel);
-    emptyLayout->addStretch();
-
-    taskManagerContentStack->addWidget(taskManagerTable);
-    taskManagerContentStack->addWidget(emptyPage);
-
-    QFrame *actionBar = new QFrame(diagnosticsWidget);
-    actionBar->setObjectName("TaskManagerActionBar");
-    QHBoxLayout *controlLayout = new QHBoxLayout(actionBar);
-    controlLayout->setContentsMargins(10, 8, 10, 8);
-    controlLayout->setSpacing(8);
-
-    QLabel *selectionHintLabel = new QLabel(tr("双击任务可查看详细信息"), actionBar);
-    selectionHintLabel->setObjectName("TaskManagerActionHint");
-
-    taskManagerDetailsButton = new QPushButton(tr("详细信息"), actionBar);
-    taskManagerDetailsButton->setObjectName("TaskManagerSecondaryButton");
-
-    taskManagerEndButton = new QPushButton(tr("结束任务"), actionBar);
-    taskManagerEndButton->setObjectName("TaskManagerDangerButton");
-
-    taskManagerDetailsButton->setEnabled(false);
-    taskManagerEndButton->setEnabled(false);
-
-    controlLayout->addWidget(selectionHintLabel, 1);
-    controlLayout->addWidget(taskManagerDetailsButton);
-    controlLayout->addWidget(taskManagerEndButton);
-
-    mainLayout->addLayout(titleLayout);
-    mainLayout->addLayout(metricsLayout);
-    mainLayout->addLayout(searchLayout);
-    mainLayout->addWidget(taskManagerContentStack, 1);
-    mainLayout->addWidget(actionBar);
-
+    taskManagerPanel = new TaskManagerPanel;
+    diagnosticsWidget = taskManagerPanel;
     diagnosticsDock->setWidget(diagnosticsWidget);
     diagnosticsDock->setVisible(false);
     addDockWidget(Qt::RightDockWidgetArea, diagnosticsDock);
 
-    connect(taskManagerRefreshButton, &QPushButton::clicked, this, &CompilerIDE::updateTaskManager);
-    connect(taskManagerDetailsButton, &QPushButton::clicked, this, &CompilerIDE::showSelectedTaskDetails);
-    connect(taskManagerEndButton, &QPushButton::clicked, this, &CompilerIDE::endSelectedTask);
-    connect(taskManagerSearchEdit, &QLineEdit::textChanged, this,
+    connect(taskManagerPanel, &TaskManagerPanel::refreshRequested, this, &CompilerIDE::updateTaskManager);
+    connect(taskManagerPanel, &TaskManagerPanel::detailsRequested, this, &CompilerIDE::showSelectedTaskDetails);
+    connect(taskManagerPanel, &TaskManagerPanel::endTaskRequested, this, &CompilerIDE::endSelectedTask);
+    connect(taskManagerPanel, &TaskManagerPanel::searchChanged, this,
             [this](const QString &)
             {
                 applyTaskManagerFilter();
-            });
-    connect(taskManagerTable, &QTableWidget::itemDoubleClicked, this,
-            [this](QTableWidgetItem *)
-            {
-                showSelectedTaskDetails();
-            });
-    connect(taskManagerTable, &QTableWidget::itemSelectionChanged, this,
-            [this]()
-            {
-                const bool hasSelection = selectedManagedTaskId() != 0;
-                taskManagerDetailsButton->setEnabled(hasSelection);
-                taskManagerEndButton->setEnabled(hasSelection);
             });
 
     diagnosticsTimer = new QTimer(this);
@@ -23519,154 +28045,22 @@ void CompilerIDE::createDiagnosticsDock()
 
 void CompilerIDE::applyTaskManagerTheme()
 {
-    if (!diagnosticsWidget)
+    if (!taskManagerPanel)
     {
         return;
     }
 
-    const bool dark = themeMode == ThemeMode::Dark;
-    const bool eyeCare = themeMode == ThemeMode::EyeCare;
-
-    const QString pageBackground = dark ? "#202020" : eyeCare ? "#F7F0DE" : "#F7F7F7";
-    const QString cardBackground = dark ? "#2B2B2B" : eyeCare ? "#FFF8E8" : "#FFFFFF";
-    const QString tableBackground = dark ? "#242424" : eyeCare ? "#FFF9EA" : "#FFFFFF";
-    const QString hoverBackground = dark ? "#323232" : eyeCare ? "#F2E7CA" : "#F3F3F3";
-    const QString selectedBackground = dark ? "#3A3A3A" : eyeCare ? "#E6D9B5" : "#E8F2FB";
-    const QString primaryText = dark ? "#F2F2F2" : eyeCare ? "#3B3A32" : "#1F1F1F";
-    const QString secondaryText = dark ? "#AFAFAF" : eyeCare ? "#716A59" : "#6B6B6B";
-    const QString borderColor = dark ? "#3D3D3D" : eyeCare ? "#D4C59D" : "#E1E1E1";
-    const QString inputBackground = dark ? "#303030" : eyeCare ? "#FFFDF4" : "#FFFFFF";
-    const QString inputFocusBorder = dark ? "#60A5FA" : eyeCare ? "#6F8F5B" : "#0067C0";
-    const QString selectionText = primaryText;
-    const QString buttonHover = dark ? "#3B3B3B" : eyeCare ? "#EFE4C6" : "#EEEEEE";
-    const QString buttonPressed = dark ? "#454545" : eyeCare ? "#E4D7B3" : "#E4E4E4";
-    const QString dangerBackground = dark ? "#C42B1C" : "#C42B1C";
-    const QString dangerHover = dark ? "#D63B2C" : "#B3261E";
-    const QString dangerPressed = dark ? "#A52317" : "#9F1F18";
-    const QString liveBackground = dark ? "#163C26" : eyeCare ? "#E3EED9" : "#E7F4EA";
-    const QString liveText = dark ? "#72D792" : eyeCare ? "#4D6F3F" : "#137333";
-
-    diagnosticsWidget->setStyleSheet(QString(
-        "QWidget#TaskManagerRoot { background: %1; }"
-        "QLabel#TaskManagerTitle { color: %2; font-size: 18px; font-weight: 600; background: transparent; }"
-        "QLabel#TaskManagerSubtitle { color: %3; font-size: 11px; background: transparent; }"
-        "QLabel#TaskManagerLiveBadge { background: %4; color: %5; border-radius: 10px; padding: 3px 9px; font-size: 10px; font-weight: 600; }"
-        "QFrame#TaskManagerMetricCard { background: %6; border: 1px solid %7; border-radius: 9px; }"
-        "QLabel#TaskManagerMetricCaption { color: %3; font-size: 10px; background: transparent; }"
-        "QLabel#TaskManagerMetricValue { color: %2; font-size: 17px; font-weight: 600; background: transparent; }"
-        "QLineEdit#TaskManagerSearchEdit { background: %8; color: %2; border: 1px solid %7; border-radius: 7px; padding: 7px 10px; min-height: 20px; selection-background-color: %9; }"
-        "QLineEdit#TaskManagerSearchEdit:focus { border: 1px solid %10; }"
-        "QTableWidget#TaskManagerTable { background: %11; color: %2; border: 1px solid %7; border-radius: 8px; outline: none; gridline-color: transparent; }"
-        "QTableWidget#TaskManagerTable::item { border: none; border-bottom: 1px solid %7; padding: 6px 8px; }"
-        "QTableWidget#TaskManagerTable::item:hover { background: %12; }"
-        "QTableWidget#TaskManagerTable::item:selected { background: %13; color: %14; }"
-        "QHeaderView::section { background: %6; color: %3; border: none; border-bottom: 1px solid %7; padding: 8px 8px; font-size: 10px; font-weight: 600; }"
-        "QHeaderView { background: %6; }"
-        "QScrollBar:vertical { background: transparent; width: 10px; margin: 3px; }"
-        "QScrollBar::handle:vertical { background: %7; border-radius: 4px; min-height: 28px; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
-        "QScrollBar:horizontal { background: transparent; height: 10px; margin: 3px; }"
-        "QScrollBar::handle:horizontal { background: %7; border-radius: 4px; min-width: 28px; }"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }"
-        "QFrame#TaskManagerActionBar { background: %6; border: 1px solid %7; border-radius: 8px; }"
-        "QLabel#TaskManagerActionHint { color: %3; font-size: 10px; background: transparent; }"
-        "QPushButton#TaskManagerSecondaryButton { background: transparent; color: %2; border: 1px solid %7; border-radius: 6px; padding: 6px 11px; min-height: 20px; }"
-        "QPushButton#TaskManagerSecondaryButton:hover { background: %15; }"
-        "QPushButton#TaskManagerSecondaryButton:pressed { background: %16; }"
-        "QPushButton#TaskManagerSecondaryButton:disabled { color: %3; background: transparent; }"
-        "QPushButton#TaskManagerDangerButton { background: %17; color: white; border: 1px solid %17; border-radius: 6px; padding: 6px 12px; min-height: 20px; font-weight: 600; }"
-        "QPushButton#TaskManagerDangerButton:hover { background: %18; border-color: %18; }"
-        "QPushButton#TaskManagerDangerButton:pressed { background: %19; border-color: %19; }"
-        "QPushButton#TaskManagerDangerButton:disabled { background: transparent; color: %3; border-color: %7; }"
-        "QWidget#TaskManagerEmptyPage { background: %11; border: 1px solid %7; border-radius: 8px; }"
-        "QLabel#TaskManagerEmptyIcon { background: transparent; }"
-        "QLabel#TaskManagerEmptyTitle { color: %2; font-size: 14px; font-weight: 600; background: transparent; }"
-        "QLabel#TaskManagerEmptyDescription { color: %3; font-size: 10px; background: transparent; }"
-        "QStackedWidget#TaskManagerContentStack { background: transparent; border: none; }"
-    )
-                                         .arg(pageBackground,
-                                              primaryText,
-                                              secondaryText,
-                                              liveBackground,
-                                              liveText,
-                                              cardBackground,
-                                              borderColor,
-                                              inputBackground,
-                                              selectedBackground,
-                                              inputFocusBorder,
-                                              tableBackground,
-                                              hoverBackground,
-                                              selectedBackground,
-                                              selectionText,
-                                              buttonHover,
-                                              buttonPressed,
-                                              dangerBackground,
-                                              dangerHover,
-                                              dangerPressed));
+    taskManagerPanel->setThemeMode(themeMode);
 }
 
 void CompilerIDE::applyTaskManagerFilter()
 {
-    if (!taskManagerTable)
+    if (!taskManagerPanel)
     {
         return;
     }
 
-    const QString filter = taskManagerSearchEdit ? taskManagerSearchEdit->text().trimmed() : QString();
-    int visibleRows = 0;
-
-    for (int row = 0; row < taskManagerTable->rowCount(); ++row)
-    {
-        bool matches = filter.isEmpty();
-        if (!matches)
-        {
-            for (int column = 0; column < taskManagerTable->columnCount(); ++column)
-            {
-                const QTableWidgetItem *item = taskManagerTable->item(row, column);
-                if (item && item->text().contains(filter, Qt::CaseInsensitive))
-                {
-                    matches = true;
-                    break;
-                }
-            }
-        }
-
-        taskManagerTable->setRowHidden(row, !matches);
-        if (matches)
-        {
-            ++visibleRows;
-        }
-    }
-
-    const int currentRow = taskManagerTable->currentRow();
-    if (currentRow >= 0 && taskManagerTable->isRowHidden(currentRow))
-    {
-        taskManagerTable->clearSelection();
-    }
-
-    if (taskManagerEmptyTitleLabel && taskManagerEmptyDescriptionLabel && !managedRunTasks.isEmpty())
-    {
-        taskManagerEmptyTitleLabel->setText(tr("没有匹配的任务"));
-        taskManagerEmptyDescriptionLabel->setText(tr("尝试更换搜索关键词。"));
-    }
-
-    if (taskManagerContentStack)
-    {
-        if (managedRunTasks.isEmpty())
-        {
-            taskManagerEmptyTitleLabel->setText(tr("没有正在运行的任务"));
-            taskManagerEmptyDescriptionLabel->setText(tr(""));
-            taskManagerContentStack->setCurrentIndex(1);
-        }
-        else if (visibleRows == 0)
-        {
-            taskManagerContentStack->setCurrentIndex(1);
-        }
-        else
-        {
-            taskManagerContentStack->setCurrentIndex(0);
-        }
-    }
+    taskManagerPanel->applyFilter();
 }
 
 BOOL CALLBACK CompilerIDE::enumManagedTaskWindowsProc(HWND windowHandle, LPARAM parameter)
@@ -23941,26 +28335,13 @@ void CompilerIDE::registerManagedRunTask(DWORD processId,
 
 DWORD CompilerIDE::selectedManagedTaskId() const
 {
-    if (!taskManagerTable)
+    if (!taskManagerPanel)
     {
         return 0;
     }
 
-    const int row = taskManagerTable->currentRow();
-    if (row < 0)
-    {
-        return 0;
-    }
-
-    QTableWidgetItem *item = taskManagerTable->item(row, 0);
-    if (!item)
-    {
-        return 0;
-    }
-
-    bool ok = false;
-    const quint64 processId = item->data(Qt::UserRole).toULongLong(&ok);
-    if (!ok || processId == 0 || processId > std::numeric_limits<DWORD>::max())
+    const quint64 processId = taskManagerPanel->selectedProcessId();
+    if (processId == 0 || processId > std::numeric_limits<DWORD>::max())
     {
         return 0;
     }
@@ -23970,12 +28351,11 @@ DWORD CompilerIDE::selectedManagedTaskId() const
 
 void CompilerIDE::updateTaskManager()
 {
-    if (!taskManagerTable || !taskManagerSummaryLabel)
+    if (!taskManagerPanel)
     {
         return;
     }
 
-    const DWORD selectedProcessId = selectedManagedTaskId();
     const QList<DWORD> processIds = managedRunTasks.keys();
     for (DWORD processId : processIds)
     {
@@ -23999,13 +28379,11 @@ void CompilerIDE::updateTaskManager()
         managedRunTasks.remove(processId);
     }
 
-    taskManagerTable->setUpdatesEnabled(false);
-    taskManagerTable->setRowCount(managedRunTasks.size());
+    QList<TaskManagerPanel::TaskEntry> entries;
+    entries.reserve(managedRunTasks.size());
 
-    int row = 0;
     int totalWindowCount = 0;
     int totalProcessCount = 0;
-    int selectedRow = -1;
     quint64 totalMemoryBytes = 0;
     static QFileIconProvider iconProvider;
 
@@ -24060,77 +28438,32 @@ void CompilerIDE::updateTaskManager()
                                        ? tr("%1 GB").arg(taskMemoryBytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2)
                                        : tr("%1 MB").arg(taskMemoryBytes / (1024.0 * 1024.0), 0, 'f', 1);
 
-        QList<QTableWidgetItem *> items;
-        QTableWidgetItem *programItem = new QTableWidgetItem(iconProvider.icon(programInfo), programName);
-        items.append(programItem);
-        items.append(new QTableWidgetItem(QString::number(task.rootProcessId)));
-        items.append(new QTableWidgetItem(windowText));
-        items.append(new QTableWidgetItem(QString::number(processTree.size())));
-        items.append(new QTableWidgetItem(memoryText));
-        items.append(new QTableWidgetItem(task.startTime.toString("HH:mm:ss")));
-        items.append(new QTableWidgetItem(tr("●  运行中")));
-
-        for (int column = 0; column < items.size(); ++column)
-        {
-            QTableWidgetItem *item = items.at(column);
-            item->setData(Qt::UserRole, static_cast<qulonglong>(task.rootProcessId));
-            item->setToolTip(task.programPath);
-            if (column == 1 || column == 3 || column == 4 || column == 5 || column == 6)
-            {
-                item->setTextAlignment(Qt::AlignCenter);
-            }
-            taskManagerTable->setItem(row, column, item);
-        }
-
-        items.at(2)->setToolTip(windowTitles.isEmpty() ? task.programPath : windowTitles.join("\n"));
-        items.at(6)->setForeground(themeMode == ThemeMode::Dark ? QColor("#72D792") : QColor("#137333"));
-
-        if (task.rootProcessId == selectedProcessId)
-        {
-            selectedRow = row;
-        }
-
-        ++row;
-    }
-
-    taskManagerTable->setUpdatesEnabled(true);
-
-    if (selectedRow >= 0)
-    {
-        taskManagerTable->selectRow(selectedRow);
-    }
-    else
-    {
-        taskManagerTable->clearSelection();
+        TaskManagerPanel::TaskEntry entry;
+        entry.processId = task.rootProcessId;
+        entry.icon = iconProvider.icon(programInfo);
+        entry.programName = programName;
+        entry.programPath = task.programPath;
+        entry.windowText = windowText;
+        entry.processCount = processTree.size();
+        entry.memoryBytes = taskMemoryBytes;
+        entry.memoryText = memoryText;
+        entry.startTimeText = task.startTime.toString("HH:mm:ss");
+        entry.startTimeMs = task.startTime.toMSecsSinceEpoch();
+        entry.statusText = tr("运行中");
+        entry.toolTip = windowTitles.isEmpty()
+                            ? task.programPath
+                            : task.programPath + "\n" + windowTitles.join("\n");
+        entries.append(entry);
     }
 
     const QString totalMemoryText = totalMemoryBytes >= 1024ULL * 1024ULL * 1024ULL
                                         ? tr("%1 GB").arg(totalMemoryBytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2)
                                         : tr("%1 MB").arg(totalMemoryBytes / (1024.0 * 1024.0), 0, 'f', 1);
 
-    taskManagerSummaryLabel->setText(tr("仅显示由 Compiler IDE 启动的任务"));
-    if (taskManagerTaskValueLabel)
-    {
-        taskManagerTaskValueLabel->setText(QString::number(managedRunTasks.size()));
-    }
-    if (taskManagerWindowValueLabel)
-    {
-        taskManagerWindowValueLabel->setText(QString::number(totalWindowCount));
-    }
-    if (taskManagerProcessValueLabel)
-    {
-        taskManagerProcessValueLabel->setText(QString::number(totalProcessCount));
-    }
-    if (taskManagerMemoryValueLabel)
-    {
-        taskManagerMemoryValueLabel->setText(totalMemoryText);
-    }
+    taskManagerPanel->setTasks(entries);
+    taskManagerPanel->setMetrics(managedRunTasks.size(), totalWindowCount, totalProcessCount, totalMemoryText);
 
     applyTaskManagerFilter();
-
-    const bool hasSelection = selectedManagedTaskId() != 0;
-    taskManagerDetailsButton->setEnabled(hasSelection);
-    taskManagerEndButton->setEnabled(hasSelection);
 }
 
 void CompilerIDE::showSelectedTaskDetails()
@@ -24203,82 +28536,31 @@ void CompilerIDE::showSelectedTaskDetails()
     const qint64 runningSeconds = qMax<qint64>(0, task.startTime.secsTo(QDateTime::currentDateTime()));
     const int threadCount = getManagedProcessThreadCount(processTree);
 
-    QString details;
-    details += tr("程序: %1\n").arg(task.programPath);
-    details += tr("根进程 PID: %1\n").arg(task.rootProcessId);
-    details += tr("启动时间: %1\n").arg(task.startTime.toString("yyyy-MM-dd HH:mm:ss"));
-    details += tr("运行时长: %1\n").arg(formatUptime(runningSeconds));
-    details += tr("启动方式: %1\n").arg(task.detached ? tr("备用分离启动") : tr("控制台启动"));
-    details += tr("进程数: %1\n").arg(processTree.size());
-    details += tr("线程数: %1\n").arg(threadCount);
-    details += tr("总工作集: %1 MB\n").arg(totalMemoryBytes / (1024.0 * 1024.0), 0, 'f', 1);
-    details += tr("可见窗口数: %1\n\n").arg(windows.size());
-    details += tr("进程信息\n%1\n\n").arg(processLines.isEmpty() ? tr("(无)") : processLines.join("\n"));
-    details += tr("窗口信息\n%1").arg(windowLines.isEmpty() ? tr("(当前没有可见窗口)") : windowLines.join("\n\n"));
+    const QFileInfo programInfo(task.programPath);
+    const QString programName = programInfo.fileName().isEmpty()
+                                    ? task.programPath
+                                    : programInfo.fileName();
 
-    QDialog dialog(this);
-    dialog.setObjectName("TaskManagerDetailsDialog");
-    dialog.setWindowTitle(tr("任务详细信息 - %1").arg(QFileInfo(task.programPath).fileName()));
-    dialog.resize(780, 580);
+    static QFileIconProvider iconProvider;
+    TaskManagerPanel::TaskDetails details;
+    details.icon = iconProvider.icon(programInfo);
+    details.programName = programName;
+    details.programPath = task.programPath;
+    details.rootProcessIdText = QString::number(task.rootProcessId);
+    details.startTimeText = task.startTime.toString("yyyy-MM-dd HH:mm:ss");
+    details.runningTimeText = formatUptime(runningSeconds);
+    details.launchModeText = task.detached ? tr("备用分离启动") : tr("控制台启动");
+    details.processCountText = QString::number(processTree.size());
+    details.threadCountText = QString::number(threadCount);
+    details.memoryText = tr("%1 MB").arg(totalMemoryBytes / (1024.0 * 1024.0), 0, 'f', 1);
+    details.windowCountText = QString::number(windows.size());
+    details.processText = processLines.isEmpty() ? tr("(无)") : processLines.join("\n");
+    details.windowText = windowLines.isEmpty() ? tr("(当前没有可见窗口)") : windowLines.join("\n\n");
 
-    QVBoxLayout *layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(18, 18, 18, 18);
-    layout->setSpacing(12);
-
-    QLabel *detailsTitleLabel = new QLabel(QFileInfo(task.programPath).fileName(), &dialog);
-    detailsTitleLabel->setObjectName("TaskManagerDetailsTitle");
-
-    QLabel *detailsPathLabel = new QLabel(task.programPath, &dialog);
-    detailsPathLabel->setObjectName("TaskManagerDetailsPath");
-    detailsPathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    detailsPathLabel->setWordWrap(true);
-
-    QPlainTextEdit *detailsEdit = new QPlainTextEdit(&dialog);
-    detailsEdit->setObjectName("TaskManagerDetailsText");
-    detailsEdit->setReadOnly(true);
-    detailsEdit->setPlainText(details);
-    detailsEdit->setLineWrapMode(QPlainTextEdit::NoWrap);
-
-    QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
-    QPushButton *closeButton = buttonBox->button(QDialogButtonBox::Close);
-    if (closeButton)
+    if (taskManagerPanel)
     {
-        closeButton->setText(tr("关闭"));
-        closeButton->setObjectName("TaskManagerDetailsCloseButton");
+        taskManagerPanel->showTaskDetails(details);
     }
-
-    const bool detailsDark = themeMode == ThemeMode::Dark;
-    const bool detailsEyeCare = themeMode == ThemeMode::EyeCare;
-    const QString detailsBackground = detailsDark ? "#202020" : detailsEyeCare ? "#F7F0DE" : "#F7F7F7";
-    const QString detailsPanel = detailsDark ? "#272727" : detailsEyeCare ? "#FFF9EA" : "#FFFFFF";
-    const QString detailsTextColor = detailsDark ? "#F2F2F2" : detailsEyeCare ? "#3B3A32" : "#1F1F1F";
-    const QString detailsSecondary = detailsDark ? "#AFAFAF" : detailsEyeCare ? "#716A59" : "#6B6B6B";
-    const QString detailsBorder = detailsDark ? "#3D3D3D" : detailsEyeCare ? "#D4C59D" : "#E1E1E1";
-    const QString detailsHover = detailsDark ? "#3B3B3B" : detailsEyeCare ? "#EFE4C6" : "#EEEEEE";
-
-    dialog.setStyleSheet(QString(
-        "QDialog#TaskManagerDetailsDialog { background: %1; }"
-        "QLabel#TaskManagerDetailsTitle { color: %2; font-size: 18px; font-weight: 600; background: transparent; }"
-        "QLabel#TaskManagerDetailsPath { color: %3; font-size: 10px; background: transparent; }"
-        "QPlainTextEdit#TaskManagerDetailsText { background: %4; color: %2; border: 1px solid %5; border-radius: 8px; padding: 10px; selection-background-color: #0067C0; }"
-        "QPushButton#TaskManagerDetailsCloseButton { background: transparent; color: %2; border: 1px solid %5; border-radius: 6px; padding: 6px 18px; min-height: 20px; }"
-        "QPushButton#TaskManagerDetailsCloseButton:hover { background: %6; }"
-    )
-                             .arg(detailsBackground,
-                                  detailsTextColor,
-                                  detailsSecondary,
-                                  detailsPanel,
-                                  detailsBorder,
-                                  detailsHover));
-
-    connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-
-    layout->addWidget(detailsTitleLabel);
-    layout->addWidget(detailsPathLabel);
-    layout->addWidget(detailsEdit, 1);
-    layout->addWidget(buttonBox);
-    dialog.exec();
 }
 
 void CompilerIDE::terminateManagedRunTask(DWORD processId)
@@ -24351,14 +28633,7 @@ void CompilerIDE::endSelectedTask()
                                     ? task.programPath
                                     : QFileInfo(task.programPath).fileName();
 
-    const QMessageBox::StandardButton reply = QMessageBox::question(
-        this,
-        tr("结束任务"),
-        tr("确定要结束“%1”及其由 IDE 启动的子进程吗？").arg(programName),
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No);
-
-    if (reply != QMessageBox::Yes)
+    if (!taskManagerPanel || !taskManagerPanel->confirmEndTask(programName))
     {
         return;
     }
@@ -25029,17 +29304,14 @@ void CompilerIDE::tempCompile()
     accumulatedWarnings.clear();
 
     outputEdit->clear();
-    outputEdit->appendPlainText(tr("=== 临时编译 ==="));
-    outputEdit->appendPlainText("");
-    outputEdit->appendPlainText(tr("临时源文件: %1").arg(tempCompileSourceFile));
-    outputEdit->appendPlainText("");
-    outputEdit->appendPlainText(tr("编译器: %1").arg(compilerPath));
-    outputEdit->appendPlainText("");
+    appendIDEOutputLine(outputEdit, tr("=== 临时编译 ==="));
+    appendIDEOutputLine(outputEdit, tr("临时源文件: %1").arg(tempCompileSourceFile));
+    appendIDEOutputLine(outputEdit, tr("编译器: %1").arg(compilerPath));
 
     if (!isCompilerValid(compilerPath))
     {
         QString errorMsg = tr("编译器路径不存在: %1").arg(compilerPath);
-        outputEdit->appendPlainText(errorMsg);
+        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
         updateErrorTable(accumulatedErrors, accumulatedWarnings);
         m_isTempCompiling = false;
@@ -25109,13 +29381,13 @@ return;
             {
                 actualCompilerPath = bundledTDMGCC;
                 compilerName = "内置 TDM-GCC";
-                outputEdit->appendPlainText(tr("  使用内置 TDM-GCC 编译器"));
-                outputEdit->appendPlainText(tr("  路径: %1").arg(bundledTDMGCC));
+                appendIDEOutputLine(outputEdit, tr("  使用内置 TDM-GCC 编译器"));
+                appendIDEOutputLine(outputEdit, tr("  路径: %1").arg(bundledTDMGCC));
             }
             else
             {
-                outputEdit->appendPlainText(tr("  使用配置的编译器"));
-                outputEdit->appendPlainText(tr("  路径: %1").arg(actualCompilerPath));
+                appendIDEOutputLine(outputEdit, tr("  使用配置的编译器"));
+                appendIDEOutputLine(outputEdit, tr("  路径: %1").arg(actualCompilerPath));
             }
 
             QFileInfo compilerInfo(actualCompilerPath);
@@ -25127,10 +29399,9 @@ return;
             QString mingwInclude = baseDir.absolutePath() + "/x86_64-w64-mingw32/include";
             QString easyxLib = mingwLib + "/libgraphics.a";
 
-            outputEdit->appendPlainText(tr("  EasyX 图形模式"));
-            outputEdit->appendPlainText(tr("  库路径: %1").arg(mingwLib));
-            outputEdit->appendPlainText(tr("  头文件路径: %1").arg(mingwInclude));
-            outputEdit->appendPlainText("");
+            appendIDEOutputLine(outputEdit, tr("  EasyX 图形模式"));
+            appendIDEOutputLine(outputEdit, tr("  库路径: %1").arg(mingwLib));
+            appendIDEOutputLine(outputEdit, tr("  头文件路径: %1").arg(mingwInclude));
 
             if (!QFile::exists(easyxLib))
             {
@@ -25143,7 +29414,7 @@ return;
                         QString errorMsg = tr("错误: 找不到 EasyX 库文件\n"
                                               "请确保 %1 编译器包含 EasyX 库")
                                                .arg(compilerName);
-                        outputEdit->appendPlainText(errorMsg);
+                        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
                         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
                         updateErrorTable(accumulatedErrors, accumulatedWarnings);
                         m_isTempCompiling = false;
@@ -25152,8 +29423,7 @@ return;
                 }
             }
 
-            outputEdit->appendPlainText(tr("找到 EasyX 库: %1").arg(QFileInfo(easyxLib).fileName()));
-            outputEdit->appendPlainText("");
+            appendIDEOutputLine(outputEdit, tr("找到 EasyX 库: %1").arg(QFileInfo(easyxLib).fileName()));
 
             args << "-L" + QDir::toNativeSeparators(mingwLib);
             args << "-I" + QDir::toNativeSeparators(mingwInclude);
@@ -25212,12 +29482,12 @@ return;
             {
                 if (exitCode == 0)
                 {
-                    outputEdit->appendPlainText(tr("=== 临时编译成功 ==="));
+                    appendIDEOutputLine(outputEdit, tr("=== 临时编译成功 ==="), successFormat);
                     statusBar()->showMessage(tr("临时编译成功"), 3000);
                 }
                 else
                 {
-                    outputEdit->appendPlainText(tr("=== 临时编译失败 ==="));
+                    appendIDEOutputLine(outputEdit, tr("=== 临时编译失败 ==="), errorFormat);
                     statusBar()->showMessage(tr("临时编译失败"), 3000);
                     errorDock->setVisible(true);
                     errorDock->raise();
@@ -25238,14 +29508,13 @@ return;
             this, &CompilerIDE::readCompilerError);
 
     QString commandLine = actualCompilerPath + " " + args.join(" ");
-    outputEdit->appendPlainText(tr("执行命令: %1").arg(commandLine));
-    outputEdit->appendPlainText("");
+    appendIDEOutputLine(outputEdit, tr("执行命令: %1").arg(commandLine));
 
     compileProcess->start(actualCompilerPath, args);
     if (!compileProcess->waitForStarted(5000))
     {
         QString errorMsg = tr("无法启动编译器: %1").arg(actualCompilerPath);
-        outputEdit->appendPlainText(errorMsg);
+        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
         updateErrorTable(accumulatedErrors, accumulatedWarnings);
         m_isTempCompiling = false;
@@ -25341,17 +29610,14 @@ out.setEncoding(QStringConverter::Utf8);
     accumulatedWarnings.clear();
 
     outputEdit->clear();
-    outputEdit->appendPlainText(tr("=== 临时编译运行 ==="));
-    outputEdit->appendPlainText("");
-    outputEdit->appendPlainText(tr("临时源文件: %1").arg(tempCompileSourceFile));
-    outputEdit->appendPlainText("");
-    outputEdit->appendPlainText(tr("编译器: %1").arg(compilerPath));
-    outputEdit->appendPlainText("");
+    appendIDEOutputLine(outputEdit, tr("=== 临时编译运行 ==="));
+    appendIDEOutputLine(outputEdit, tr("临时源文件: %1").arg(tempCompileSourceFile));
+    appendIDEOutputLine(outputEdit, tr("编译器: %1").arg(compilerPath));
 
     if (!isCompilerValid(compilerPath))
     {
         QString errorMsg = tr("编译器路径不存在: %1").arg(compilerPath);
-        outputEdit->appendPlainText(errorMsg);
+        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
         updateErrorTable(accumulatedErrors, accumulatedWarnings);
         m_isTempCompiling = false;
@@ -25420,13 +29686,13 @@ out.setEncoding(QStringConverter::Utf8);
             {
                 actualCompilerPath = bundledTDMGCC;
                 compilerName = "内置 TDM-GCC";
-                outputEdit->appendPlainText(tr("  使用内置 TDM-GCC 编译器"));
-                outputEdit->appendPlainText(tr("  路径: %1").arg(bundledTDMGCC));
+                appendIDEOutputLine(outputEdit, tr("  使用内置 TDM-GCC 编译器"));
+                appendIDEOutputLine(outputEdit, tr("  路径: %1").arg(bundledTDMGCC));
             }
             else
             {
-                outputEdit->appendPlainText(tr("  使用配置的编译器"));
-                outputEdit->appendPlainText(tr("  路径: %1").arg(actualCompilerPath));
+                appendIDEOutputLine(outputEdit, tr("  使用配置的编译器"));
+                appendIDEOutputLine(outputEdit, tr("  路径: %1").arg(actualCompilerPath));
             }
 
             QFileInfo compilerInfo(actualCompilerPath);
@@ -25438,10 +29704,9 @@ out.setEncoding(QStringConverter::Utf8);
             QString mingwInclude = baseDir.absolutePath() + "/x86_64-w64-mingw32/include";
             QString easyxLib = mingwLib + "/libgraphics.a";
 
-            outputEdit->appendPlainText(tr("  EasyX 图形模式"));
-            outputEdit->appendPlainText(tr("  库路径: %1").arg(mingwLib));
-            outputEdit->appendPlainText(tr("  头文件路径: %1").arg(mingwInclude));
-            outputEdit->appendPlainText("");
+            appendIDEOutputLine(outputEdit, tr("  EasyX 图形模式"));
+            appendIDEOutputLine(outputEdit, tr("  库路径: %1").arg(mingwLib));
+            appendIDEOutputLine(outputEdit, tr("  头文件路径: %1").arg(mingwInclude));
 
             if (!QFile::exists(easyxLib))
             {
@@ -25454,7 +29719,7 @@ out.setEncoding(QStringConverter::Utf8);
                         QString errorMsg = tr("错误: 找不到 EasyX 库文件\n"
                                               "请确保 %1 编译器包含 EasyX 库")
                                                .arg(compilerName);
-                        outputEdit->appendPlainText(errorMsg);
+                        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
                         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
                         updateErrorTable(accumulatedErrors, accumulatedWarnings);
                         m_isTempCompiling = false;
@@ -25463,8 +29728,7 @@ out.setEncoding(QStringConverter::Utf8);
                 }
             }
 
-            outputEdit->appendPlainText(tr("找到 EasyX 库: %1").arg(QFileInfo(easyxLib).fileName()));
-            outputEdit->appendPlainText("");
+            appendIDEOutputLine(outputEdit, tr("找到 EasyX 库: %1").arg(QFileInfo(easyxLib).fileName()));
 
             args << "-L" + QDir::toNativeSeparators(mingwLib);
             args << "-I" + QDir::toNativeSeparators(mingwInclude);
@@ -25523,9 +29787,7 @@ out.setEncoding(QStringConverter::Utf8);
             {
                 if (exitCode == 0)
                 {
-                    outputEdit->appendPlainText(tr("临时编译成功，正在运行"));
-                    outputEdit->appendPlainText("");
-                    outputEdit->appendPlainText("");
+                    appendIDEOutputLine(outputEdit, tr("临时编译成功，正在运行"), successFormat);
                     statusBar()->showMessage(tr("临时编译成功，正在运行"), 3000);
 
                     if (QFile::exists(tempCompileExeFile))
@@ -25534,13 +29796,12 @@ out.setEncoding(QStringConverter::Utf8);
                     }
                     else
                     {
-                        outputEdit->appendPlainText(tr("错误：找不到可执行文件"));
+                        appendIDEOutputLine(outputEdit, tr("错误：找不到可执行文件"), errorFormat);
                     }
                 }
                 else
                 {
-                    outputEdit->appendPlainText("");
-                    outputEdit->appendPlainText(tr("=== 临时编译失败 ==="));
+                    appendIDEOutputLine(outputEdit, tr("=== 临时编译失败 ==="), errorFormat);
                     statusBar()->showMessage(tr("临时编译失败"), 3000);
                     errorDock->setVisible(true);
                     errorDock->raise();
@@ -25561,14 +29822,13 @@ out.setEncoding(QStringConverter::Utf8);
             this, &CompilerIDE::readCompilerError);
 
     QString commandLine = actualCompilerPath + " " + args.join(" ");
-    outputEdit->appendPlainText(tr("执行命令: %1").arg(commandLine));
-    outputEdit->appendPlainText("");
+    appendIDEOutputLine(outputEdit, tr("执行命令: %1").arg(commandLine));
 
     compileProcess->start(actualCompilerPath, args);
     if (!compileProcess->waitForStarted(5000))
     {
         QString errorMsg = tr("无法启动编译器: %1").arg(actualCompilerPath);
-        outputEdit->appendPlainText(errorMsg);
+        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
         updateErrorTable(accumulatedErrors, accumulatedWarnings);
         m_isTempCompiling = false;
@@ -25708,7 +29968,7 @@ void CompilerIDE::startDebugging()
 
     debugStartAct->setEnabled(false);
 
-    outputEdit->appendPlainText(tr("=== 开始调试准备 ==="));
+    appendIDEOutputLine(outputEdit, tr("=== 开始调试准备 ==="));
     statusBar()->showMessage(tr("正在编译..."));
 
     pendingDebugAfterCompile = true;
@@ -25718,7 +29978,7 @@ void CompilerIDE::startDebugging()
 
 void CompilerIDE::launchDebugger(const QString &sourceFile)
 {
-    outputEdit->appendPlainText(tr("正在启动调试器..."));
+    appendIDEOutputLine(outputEdit, tr("正在启动调试器..."));
 
     QFileInfo sourceInfo(sourceFile);
     QString executablePath = sourceInfo.absolutePath() + "/" +
@@ -25751,8 +30011,8 @@ void CompilerIDE::launchDebugger(const QString &sourceFile)
         return;
     }
 
-    outputEdit->appendPlainText(tr("可执行文件: %1").arg(executablePath));
-    outputEdit->appendPlainText(tr("调试器: %1").arg(debuggerPath));
+    appendIDEOutputLine(outputEdit, tr("可执行文件: %1").arg(executablePath));
+    appendIDEOutputLine(outputEdit, tr("调试器: %1").arg(debuggerPath));
 
     CodeEditor *editor = currentEditor();
     if (editor)
@@ -25761,7 +30021,7 @@ void CompilerIDE::launchDebugger(const QString &sourceFile)
         for (int line : editorBreakpoints)
         {
             debugger->setBreakpoint(sourceFile, line);
-            outputEdit->appendPlainText(tr("设置断点: 第 %1 行").arg(line));
+            appendIDEOutputLine(outputEdit, tr("设置断点: 第 %1 行").arg(line));
         }
     }
 
@@ -25823,8 +30083,8 @@ void CompilerIDE::continueStartDebugging()
         return;
     }
 
-    outputEdit->appendPlainText(tr("可执行文件: %1").arg(executablePath));
-    outputEdit->appendPlainText(tr("调试器: %1").arg(debuggerPath));
+    appendIDEOutputLine(outputEdit, tr("可执行文件: %1").arg(executablePath));
+    appendIDEOutputLine(outputEdit, tr("调试器: %1").arg(debuggerPath));
 
     CodeEditor *editor = currentEditor();
     if (editor)
@@ -25833,11 +30093,11 @@ void CompilerIDE::continueStartDebugging()
         for (int line : editorBreakpoints)
         {
             debugger->setBreakpoint(sourcePath, line);
-            outputEdit->appendPlainText(tr("设置断点: 第 %1 行").arg(line));
+            appendIDEOutputLine(outputEdit, tr("设置断点: 第 %1 行").arg(line));
         }
     }
 
-    outputEdit->appendPlainText(tr("启动调试器..."));
+    appendIDEOutputLine(outputEdit, tr("启动调试器..."));
 
     if (debugger->startDebugging(executablePath, sourcePath))
     {
@@ -26014,6 +30274,7 @@ void CompilerIDE::toggleBreakpoint()
 void CompilerIDE::showEvent(QShowEvent *event)
 {
     QMainWindow::showEvent(event);
+    updateNativeTitleBarTheme();
 
     if (!property("sidebarInitialExpandDone").toBool())
     {
@@ -26079,7 +30340,11 @@ void CompilerIDE::showEvent(QShowEvent *event)
 
         for (QWidget *widget : widgets)
         {
-            widget->unsetCursor();
+            const Qt::CursorShape shape = widget->cursor().shape();
+            if (shape == Qt::WaitCursor || shape == Qt::BusyCursor)
+            {
+                widget->unsetCursor();
+            }
         }
 
         this->unsetCursor();
@@ -26968,7 +31233,7 @@ void CompilerIDE::onDebugOutput(const QString &output)
         scrollBar->setValue(scrollBar->maximum());
     }
 
-    outputEdit->appendPlainText(tr("[调试] ") + output);
+    appendIDEOutputLine(outputEdit, tr("[调试] ") + output);
 }
 
 void CompilerIDE::onDebugError(const QString &error)
@@ -26981,7 +31246,7 @@ void CompilerIDE::onDebugError(const QString &error)
         scrollBar->setValue(scrollBar->maximum());
     }
 
-    outputEdit->appendPlainText(tr("[调试错误] ") + error);
+    appendIDEOutputLine(outputEdit, tr("[调试错误] ") + error);
 }
 
 void CompilerIDE::addWatchExpression()
@@ -27318,6 +31583,8 @@ void CompilerIDE::createActions()
     saveAsAct->setShortcuts(QKeySequence::SaveAs);
     saveAsAct->setStatusTip(tr("以新名称保存文档"));
     connect(saveAsAct, &QAction::triggered, this, &CompilerIDE::saveAs);
+    saveAct->setEnabled(false);
+    saveAsAct->setEnabled(false);
 
     closeAct = new QAction(tr("关闭(&C)"), this);
     closeAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
@@ -27413,6 +31680,11 @@ void CompilerIDE::createActions()
     terminalShowAct->setStatusTip(tr("显示或隐藏集成终端"));
     connect(terminalShowAct, &QAction::triggered, this, [this](bool checked)
             {
+                if (competitionFeatureBlocked(tr("终端")))
+                {
+                    terminalShowAct->setChecked(false);
+                    return;
+                }
                 terminalDock->setVisible(checked);
                 if (checked)
                 {
@@ -27443,6 +31715,10 @@ void CompilerIDE::createActions()
     formatCodeAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
     formatCodeAct->setStatusTip(tr("格式化当前文件的所有代码"));
     connect(formatCodeAct, &QAction::triggered, this, &CompilerIDE::formatAllCode);
+
+    formatCodeSettingsAct = new QAction(tr("格式化代码设置..."), this);
+    formatCodeSettingsAct->setStatusTip(tr("选择格式化引擎并配置美化风格与参数"));
+    connect(formatCodeSettingsAct, &QAction::triggered, this, &CompilerIDE::showCodeFormatSettings);
 
     templateSettingsAct = new QAction(tr("代码模板设置(&T)..."), this);
     templateSettingsAct->setStatusTip(tr("设置新建文件的缺省源代码"));
@@ -27516,9 +31792,17 @@ void CompilerIDE::createActions()
 
 void CompilerIDE::createMenus()
 {
-    menuBar()->setContextMenuPolicy(Qt::PreventContextMenu);
+    auto *fluentBar = new IDEFluentMenuBar(this);
+    setMenuBar(fluentBar);
+    fluentBar->setContextMenuPolicy(Qt::PreventContextMenu);
+    const auto addMenu = [fluentBar](const QString &title)
+    {
+        auto *menu = new IDEFluentMenu(title, fluentBar);
+        fluentBar->addMenu(menu);
+        return menu;
+    };
 
-    fileMenu = menuBar()->addMenu(tr("文件(&F)"));
+    fileMenu = addMenu(tr("文件(&F)"));
     fileMenu->addAction(newAct);
     fileMenu->addAction(openAct);
     fileMenu->addAction(openProjectAct);
@@ -27530,7 +31814,7 @@ void CompilerIDE::createMenus()
     fileMenu->addSeparator();
     fileMenu->addAction(exitAct);
 
-    editMenu = menuBar()->addMenu(tr("编辑(&E)"));
+    editMenu = addMenu(tr("编辑(&E)"));
     editMenu->addAction(toggleCommentAct);
     editMenu->addSeparator();
     editMenu->addAction(findAct);
@@ -27539,7 +31823,7 @@ void CompilerIDE::createMenus()
     editMenu->addAction(findPreviousAct);
     editMenu->addAction(gotoLineAct);
 
-    buildMenu = menuBar()->addMenu(tr("构建(&B)"));
+    buildMenu = addMenu(tr("构建(&B)"));
     buildMenu->addAction(compileAct);
     buildMenu->addAction(runAct);
     buildMenu->addAction(compileRunAct);
@@ -27549,7 +31833,7 @@ void CompilerIDE::createMenus()
     buildMenu->addSeparator();
     buildMenu->addAction(clearOutputAct);
 
-    viewMenu = menuBar()->addMenu(tr("视图(&V)"));
+    viewMenu = addMenu(tr("视图(&V)"));
     viewMenu->addAction(zoomInAct);
     viewMenu->addAction(zoomOutAct);
     viewMenu->addAction(resetZoomAct);
@@ -27557,12 +31841,13 @@ void CompilerIDE::createMenus()
     viewMenu->addAction(terminalShowAct);
     viewMenu->addAction(debugPanelAct);
 
-    toolsMenu = menuBar()->addMenu(tr("工具(&T)"));
+    toolsMenu = addMenu(tr("工具(&T)"));
     toolsMenu->addAction(settingsAct);
     toolsMenu->addSeparator();
     toolsMenu->addAction(templateSettingsAct);
     toolsMenu->addSeparator();
     toolsMenu->addAction(formatCodeAct);
+    toolsMenu->addAction(formatCodeSettingsAct);
     toolsMenu->addAction(competitionModeAct);
     QAction *showCompetitionPanelAct = new QAction(tr("显示竞赛面板"), this);
     showCompetitionPanelAct->setStatusTip(tr("显示竞赛模式面板"));
@@ -27580,7 +31865,7 @@ void CompilerIDE::createMenus()
             });
     toolsMenu->addAction(showCompetitionPanelAct);
 
-    helpMenu = menuBar()->addMenu(tr("帮助(&H)"));
+    helpMenu = addMenu(tr("帮助(&H)"));
     helpMenu->addAction(feedbackAct);
     helpMenu->addSeparator();
     helpMenu->addAction(aboutAct);
@@ -27610,40 +31895,56 @@ void CompilerIDE::createToolBars()
 {
     fileToolBar = addToolBar(tr("文件"));
     fileToolBar->setObjectName("FileToolBar");
-    fileToolBar->addAction(newAct);
-    fileToolBar->addAction(openAct);
-    fileToolBar->addAction(saveAct);
+    fileToolBar->setMovable(false);
+    fileToolBar->setFloatable(false);
+    addIDEFluentToolAction(fileToolBar, newAct);
+    addIDEFluentToolAction(fileToolBar, openAct);
+    addIDEFluentToolAction(fileToolBar, saveAct);
+    fileToolBar->addWidget(new IDEToolBarDivider(fileToolBar));
 
     editToolBar = addToolBar(tr("编辑"));
     editToolBar->setObjectName("EditToolBar");
-    editToolBar->addAction(toggleCommentAct);
-    editToolBar->addSeparator();
-    editToolBar->addAction(findAct);
-    editToolBar->addAction(replaceAct);
+    editToolBar->setMovable(false);
+    editToolBar->setFloatable(false);
+    addIDEFluentToolAction(editToolBar, findAct);
+    addIDEFluentToolAction(editToolBar, replaceAct);
+    editToolBar->addWidget(new IDEToolBarDivider(editToolBar));
 
     buildToolBar = addToolBar(tr("构建"));
     buildToolBar->setObjectName("BuildToolBar");
-    buildToolBar->addAction(compileAct);
-    buildToolBar->addAction(runAct);
-    buildToolBar->addAction(compileRunAct);
-    buildToolBar->addAction(clearOutputAct);
-    buildToolBar->addSeparator();
-    buildToolBar->addAction(tempCompileAct);
-    buildToolBar->addAction(tempCompileRunAct);
-    buildToolBar->addSeparator();
-    buildToolBar->addAction(clearOutputAct);
+    buildToolBar->setMovable(false);
+    buildToolBar->setFloatable(false);
+    addIDEFluentToolAction(buildToolBar, compileAct);
+    addIDEFluentToolAction(buildToolBar, runAct);
+    addIDEFluentToolAction(buildToolBar, compileRunAct);
 
     viewToolBar = addToolBar(tr("视图"));
     viewToolBar->setObjectName("ViewToolBar");
-    viewToolBar->addAction(zoomInAct);
-    viewToolBar->addAction(zoomOutAct);
-    viewToolBar->addAction(resetZoomAct);
+    viewToolBar->setMovable(false);
+    viewToolBar->setFloatable(false);
+    viewToolBar->hide();
+    viewToolBar->toggleViewAction()->setVisible(false);
 
-    buildToolBar->addSeparator();
-    QLabel *standardLabel = new QLabel(tr("  C++标准: "));
+    buildToolBar->addWidget(new IDEToolBarDivider(buildToolBar));
+    QLabel *standardLabel = new fluent::textfields::Label(tr("  C++标准: "), buildToolBar);
+    standardLabel->setFont(QApplication::font("QLabel"));
     buildToolBar->addWidget(standardLabel);
 
-    cppStandardCombo = new QComboBox;
+    const auto addBuildCombo = [this](QComboBox *combo)
+    {
+        combo->ensurePolished();
+        combo->setFixedHeight(qMax(1, combo->sizeHint().height() - 2));
+
+        auto *container = new QWidget(buildToolBar);
+        auto *layout = new QHBoxLayout(container);
+        layout->setContentsMargins(0, 3, 0, 3);
+        layout->setSpacing(0);
+        layout->addWidget(combo, 0, Qt::AlignVCenter);
+        buildToolBar->addWidget(container);
+    };
+
+    cppStandardCombo = new SnippetComboBox(buildToolBar);
+    cppStandardCombo->setMinimumWidth(0);
     cppStandardCombo->addItem("C++14");
     cppStandardCombo->addItem("C++17");
     cppStandardCombo->addItem("C++20");
@@ -27651,16 +31952,27 @@ void CompilerIDE::createToolBars()
     cppStandardCombo->setCurrentText("C++17");
     connect(cppStandardCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &CompilerIDE::changeCppStandard);
-    buildToolBar->addWidget(cppStandardCombo);
+    addBuildCombo(cppStandardCombo);
 
-    optimizationCombo = new QComboBox(this);
+    optimizationCombo = new SnippetComboBox(buildToolBar);
+    optimizationCombo->setMinimumWidth(0);
     optimizationCombo->addItems({"O0", "O1", "O2", "O3", "Os"});
     optimizationCombo->setCurrentText("O0");
     optimizationLevel = "-O0";
     connect(optimizationCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &CompilerIDE::changeOptimizationLevel);
-    buildToolBar->addWidget(new QLabel(tr("    优化: ")));
-    buildToolBar->addWidget(optimizationCombo);
+    auto *optimizationLabel = new fluent::textfields::Label(tr("    优化: "), buildToolBar);
+    optimizationLabel->setFont(QApplication::font("QLabel"));
+    buildToolBar->addWidget(optimizationLabel);
+    addBuildCombo(optimizationCombo);
+
+    for (QToolBar *bar : {fileToolBar, editToolBar, buildToolBar})
+    {
+        bar->setContentsMargins(0, 0, 0, 0);
+        bar->setStyleSheet(QStringLiteral(
+            "QToolBar { background: palette(window); margin: 0px; padding: 3px 0px; spacing: 2px;"
+            " border: none; border-top: 1px solid palette(mid); border-bottom: 1px solid palette(mid); }"));
+    }
 
     updateComboBoxStyles();
     applyGlobalMenuStyle();
@@ -27777,8 +32089,8 @@ void CompilerIDE::onUpdateCheckFinished(bool updateAvailable, const QString &new
     {
         if (QObject::sender() == checkForUpdatesAct)
         {
-            QMessageBox::information(this, tr("检查更新"),
-                                     tr("当前已是最新版本 (%1)").arg(IDE_VERSION));
+            IDEUpdateMessageBox::information(this, tr("检查更新"),
+                                     tr("当前已是最新版本 (%1)").arg(IDE_VERSION), false);
         }
     }
 }
@@ -27828,7 +32140,7 @@ void CompilerIDE::checkForUpdates()
                                  {
                                      isCheckingForUpdates = false;
 
-                                     QMessageBox::information(this, tr("检查更新"), tr("当前已是最新版本 (%1)").arg(IDE_VERSION));
+                                     IDEUpdateMessageBox::information(this, tr("检查更新"), tr("当前已是最新版本 (%1)").arg(IDE_VERSION), false);
                                      statusBar()->showMessage(tr("当前已是最新版本"), 3000);
 
                                      disconnect(noUpdateConnection);
@@ -27842,7 +32154,8 @@ void CompilerIDE::showUpdateInfo()
                              "<p>当前版本: <b>%1</b></p>")
                              .arg(IDE_VERSION);
 
-    QMessageBox::information(this, tr("更新信息"), updateInfo);
+    IDEUpdateMessageBox::prompt(this, tr("更新信息"), updateInfo, QMessageBox::Information,
+                                QString(), QMessageBox::Ok, tr("确定"), QMessageBox::NoButton, QString(), false, true);
 }
 
 void CompilerIDE::createCompetitionDock()
@@ -27962,13 +32275,13 @@ void CompilerIDE::toggleCompetitionTimer()
     {
         competitionTimer->stop();
         pauseBtn->setText(tr("继续"));
-        outputEdit->appendPlainText(tr("计时器已暂停"));
+        appendIDEOutputLine(outputEdit, tr("计时器已暂停"));
     }
     else
     {
         competitionTimer->start(1000);
         pauseBtn->setText(tr("暂停"));
-        outputEdit->appendPlainText(tr("计时器继续运行"));
+        appendIDEOutputLine(outputEdit, tr("计时器继续运行"));
     }
 }
 
@@ -27996,18 +32309,31 @@ void CompilerIDE::showCompetitionModeDialog()
     CompetitionModeDialog dialog(this);
     if (dialog.exec() == QDialog::Accepted)
     {
+        const QStringList disabledFeatures = dialog.disabledExtraFeatures();
+        const bool sampleBusy = isSilentCompiling || isRunningAllTests || testWarmupProcess ||
+                                (testTimer && testTimer->isActive()) ||
+                                (testProcess && testProcess->state() != QProcess::NotRunning);
+        if ((disabledFeatures.contains(tr("数据评测器")) && sampleBusy) ||
+            (disabledFeatures.contains(tr("对拍器")) && checkerWidget && checkerWidget->isBusy()) ||
+            (disabledFeatures.contains(tr("交互题检查")) && interactiveJudgeWidget && interactiveJudgeWidget->isBusy()) ||
+            (disabledFeatures.contains(tr("洛谷题目爬取器")) && luoguFetcher && luoguFetcher->isBusy()))
+        {
+            QMessageBox::information(this, tr("竞赛模式"), tr("请先结束即将禁用的功能中正在运行的任务，再开启竞赛模式。"));
+            competitionModeAct->setChecked(false);
+            return;
+        }
         startCompetitionMode(
             dialog.isCountdown(),
             dialog.getMinutes(),
             dialog.disableCodeCompletion(),
-            dialog.disableAISuggestions(),
             dialog.disableAutoBrackets(),
             dialog.disableAutoQuotes(),
             dialog.disableAutoIndent(),
             dialog.disableTerminal(),
             dialog.disableSnippets(),
             dialog.disableDiagnostics(),
-            dialog.disableProjectManager());
+            dialog.disableProjectManager(),
+            disabledFeatures);
         competitionModeAct->setChecked(true);
     }
     else
@@ -28017,16 +32343,22 @@ void CompilerIDE::showCompetitionModeDialog()
 }
 
 void CompilerIDE::startCompetitionMode(bool countdown, int minutes,
-                                       bool disableCodeCompletion, bool disableAISuggestions,
+                                       bool disableCodeCompletion,
                                        bool disableAutoBrackets, bool disableAutoQuotes,
                                        bool disableAutoIndent,
                                        bool disableTerminal, bool disableSnippets,
-                                       bool disableDiagnostics, bool disableProjectManager)
+                                       bool disableDiagnostics, bool disableProjectManager,
+                                       const QStringList &disabledExtraFeatures)
 {
     competitionMode = true;
     isCountdown = countdown;
     comp_disableCodeCompletion = disableCodeCompletion;
-    comp_disableDeepSeek = disableAISuggestions;
+    comp_disabledExtraFeatures = disabledExtraFeatures;
+    comp_disabledExtraFeatures.removeAll(tr("Competitive Companion"));
+    comp_restoreCompanion = competitiveCompanionServer != nullptr;
+    comp_originalTerminalEnabled = terminalShowAct && terminalShowAct->isEnabled();
+    comp_originalFormatEnabled = formatCodeAct && formatCodeAct->isEnabled();
+    comp_originalProjectEnabled = openProjectAct && openProjectAct->isEnabled();
     comp_disableAutoBrackets = disableAutoBrackets;
     comp_disableAutoQuotes = disableAutoQuotes;
     comp_disableAutoIndent = disableAutoIndent;
@@ -28075,50 +32407,50 @@ void CompilerIDE::startCompetitionMode(bool countdown, int minutes,
 
     competitionTimer->start(1000);
 
-    outputEdit->appendPlainText(tr("=== 竞赛模式已开启 ==="));
-    outputEdit->appendPlainText(tr("计时器: %1").arg(isCountdown ? tr("倒计时") : tr("正计时")));
+    appendIDEOutputLine(outputEdit, tr("=== 竞赛模式已开启 ==="));
+    appendIDEOutputLine(outputEdit, tr("计时器: %1").arg(isCountdown ? tr("倒计时") : tr("正计时")));
     if (isCountdown)
     {
-        outputEdit->appendPlainText(tr("初始时间: %1 分钟").arg(minutes));
+        appendIDEOutputLine(outputEdit, tr("初始时间: %1 分钟").arg(minutes));
     }
-    outputEdit->appendPlainText(tr("已禁用功能:"));
+    appendIDEOutputLine(outputEdit, tr("已禁用功能:"));
     if (comp_disableCodeCompletion)
     {
-        outputEdit->appendPlainText(tr("  - 代码补全"));
+        appendIDEOutputLine(outputEdit, tr("  - 代码补全"));
     }
-    if (comp_disableDeepSeek)
+    if (comp_disableAutoBrackets)
     {
-        outputEdit->appendPlainText(tr("  - DeepSeek AI 助手"));
-    }
-if (comp_disableAutoBrackets)
-    {
-        outputEdit->appendPlainText(tr("  - 自动括号补全"));
+        appendIDEOutputLine(outputEdit, tr("  - 自动括号补全"));
     }
     if (comp_disableAutoQuotes)
     {
-        outputEdit->appendPlainText(tr("  - 自动引号补全"));
+        appendIDEOutputLine(outputEdit, tr("  - 自动引号补全"));
     }
     if (comp_disableAutoIndent)
     {
-        outputEdit->appendPlainText(tr("  - 自动缩进"));
+        appendIDEOutputLine(outputEdit, tr("  - 自动缩进"));
     }
     if (comp_disableTerminal)
     {
-        outputEdit->appendPlainText(tr("  - 终端"));
+        appendIDEOutputLine(outputEdit, tr("  - 终端"));
     }
     if (comp_disableSnippets)
     {
-        outputEdit->appendPlainText(tr("  - 代码片段"));
+        appendIDEOutputLine(outputEdit, tr("  - 代码片段"));
     }
     if (comp_disableDiagnostics)
     {
-        outputEdit->appendPlainText(tr("  - 任务管理器"));
+        appendIDEOutputLine(outputEdit, tr("  - 任务管理器"));
     }
     if (comp_disableProjectManager)
     {
-        outputEdit->appendPlainText(tr("  - 项目管理器"));
+        appendIDEOutputLine(outputEdit, tr("  - 项目管理器"));
     }
-    outputEdit->appendPlainText("");
+    for (const QString &feature : comp_disabledExtraFeatures)
+    {
+        appendIDEOutputLine(outputEdit, tr("  - %1").arg(feature));
+    }
+    appendIDEOutputLine(outputEdit, tr("  - 代码美化与格式化"));
 
     statusBar()->showMessage(tr("竞赛模式已开启"), 3000);
 }
@@ -28149,8 +32481,7 @@ void CompilerIDE::stopCompetitionMode()
     competitionDock->setVisible(false);
     competitionModeAct->setChecked(false);
 
-    outputEdit->appendPlainText(tr("=== 竞赛模式已关闭 ==="));
-    outputEdit->appendPlainText("");
+    appendIDEOutputLine(outputEdit, tr("=== 竞赛模式已关闭 ==="));
 
     statusBar()->showMessage(tr("竞赛模式已关闭"), 3000);
 }
@@ -28220,7 +32551,7 @@ void CompilerIDE::updateTimer()
             {
                 if (competitionDock->isVisible())
                 {
-                    outputEdit->appendPlainText(tr("剩余时间：30分钟！"));
+                    appendIDEOutputLine(outputEdit, tr("剩余时间：30分钟！"));
                 }
                 else
                 {
@@ -28231,7 +32562,7 @@ void CompilerIDE::updateTimer()
             {
                 if (competitionDock->isVisible())
                 {
-                    outputEdit->appendPlainText(tr("剩余时间：5分钟！"));
+                    appendIDEOutputLine(outputEdit, tr("剩余时间：5分钟！"));
                 }
                 else
                 {
@@ -28242,7 +32573,7 @@ void CompilerIDE::updateTimer()
             {
                 if (competitionDock->isVisible())
                 {
-                    outputEdit->appendPlainText(tr("剩余时间：1分钟！"));
+                    appendIDEOutputLine(outputEdit, tr("剩余时间：1分钟！"));
                 }
                 else
                 {
@@ -28253,7 +32584,7 @@ void CompilerIDE::updateTimer()
             {
                 if (competitionDock->isVisible())
                 {
-                    outputEdit->appendPlainText(tr("剩余时间：30秒！"));
+                    appendIDEOutputLine(outputEdit, tr("剩余时间：30秒！"));
                 }
                 else
                 {
@@ -28267,7 +32598,7 @@ void CompilerIDE::updateTimer()
             {
                 showFloatingTimeWarning(tr("时间到！"), 0);
             }
-            outputEdit->appendPlainText(tr("时间到！竞赛模式自动关闭。"));
+            appendIDEOutputLine(outputEdit, tr("时间到！竞赛模式自动关闭。"));
             QMessageBox::information(this, tr("时间到"), tr("竞赛时间已结束！"));
             stopCompetitionMode();
             competitionModeAct->setChecked(false);
@@ -28401,6 +32732,43 @@ void CompilerIDE::applySidebarFeatureVisibility()
             return;
         }
     }
+    rightSidebar->collapseDisabledContent();
+}
+
+bool CompilerIDE::competitionFeatureBlocked(const QString &name) const
+{
+    if (!competitionMode)
+    {
+        return false;
+    }
+    return comp_disabledExtraFeatures.contains(name) ||
+           (name == tr("代码片段") && comp_disableSnippets) ||
+           (name == tr("任务管理器") && comp_disableDiagnostics) ||
+           (name == tr("项目管理器") && comp_disableProjectManager) ||
+           (name == tr("终端") && comp_disableTerminal) ||
+           (name == tr("Competitive Companion"));
+}
+
+void CompilerIDE::applyEditorCompetitionSettings(CodeEditor *editor)
+{
+    if (!editor)
+    {
+        return;
+    }
+    editor->setCompetitionModeSettings(competitionMode && comp_disableCodeCompletion,
+                                       competitionMode && comp_disableAutoBrackets,
+                                       competitionMode && comp_disableAutoQuotes,
+                                       competitionMode && comp_disableAutoIndent);
+    editor->setCompetitionMode(competitionMode);
+    editor->setCodeBeautifyEnabled(codeBeautify && !competitionMode);
+    editor->setAutoBracketsEnabled(autoBrackets && !(competitionMode && comp_disableAutoBrackets));
+    editor->setAutoQuotesEnabled(autoQuotes && !(competitionMode && comp_disableAutoQuotes));
+    editor->setAutoIndentEnabled(autoIndent && !(competitionMode && comp_disableAutoIndent));
+    editor->setCompletionEnabled(codeCompletionEnabled && !(competitionMode && comp_disableCodeCompletion));
+    if (!editor->isCompletionEnabled())
+    {
+        editor->closeCompletionPopup();
+    }
 }
 
 void CompilerIDE::applyCompetitionModeSettings()
@@ -28414,11 +32782,7 @@ void CompilerIDE::applyCompetitionModeSettings()
 
 bool disableThisFeature = false;
 
-        if (comp_disableDeepSeek && (name.contains("AI") || name.contains("DeepSeek") || name.contains(tr("助手"))))
-        {
-            disableThisFeature = true;
-        }
-        else if (comp_disableSnippets && (name.contains(tr("片段")) || name.contains("Snippet")))
+        if (comp_disableSnippets && (name.contains(tr("片段")) || name.contains("Snippet")))
         {
             disableThisFeature = true;
         }
@@ -28431,6 +32795,7 @@ bool disableThisFeature = false;
             disableThisFeature = true;
         }
 
+        disableThisFeature = disableThisFeature || competitionFeatureBlocked(name);
         rightSidebar->setFeatureEnabled(name, !disableThisFeature);
 
         if (name == currentFeature && (disableThisFeature || !rightSidebar->isFeatureVisible(name)))
@@ -28443,6 +32808,10 @@ bool disableThisFeature = false;
         }
     }
 
+    if (currentFeatureWillBeDisabled && firstEnabledFeature.isEmpty())
+    {
+        rightSidebar->collapseDisabledContent();
+    }
     if (rightSidebar->isExpanded())
     {
         if (currentFeatureWillBeDisabled && !firstEnabledFeature.isEmpty())
@@ -28462,6 +32831,7 @@ bool disableThisFeature = false;
                 comp_disableAutoBrackets,
                 comp_disableAutoQuotes,
                 comp_disableAutoIndent);
+            applyEditorCompetitionSettings(editor);
         }
     }
 
@@ -28516,8 +32886,27 @@ bool disableThisFeature = false;
     if (comp_disableTerminal)
     {
         terminalDock->setVisible(false);
+        terminalDock->setEnabled(false);
         terminalShowAct->setEnabled(false);
     }
+    if (formatCodeAct)
+    {
+        formatCodeAct->setEnabled(false);
+    }
+    if (formatCodeSettingsAct)
+    {
+        formatCodeSettingsAct->setEnabled(false);
+    }
+    if (openProjectAct && comp_disableProjectManager)
+    {
+        openProjectAct->setEnabled(false);
+    }
+    if (competitiveCompanionPanel)
+    {
+        competitiveCompanionPanel->setEnabled(false);
+        competitiveCompanionPanel->hide();
+    }
+    stopCompetitiveCompanionServer();
 }
 
 void CompilerIDE::restoreNormalModeSettings()
@@ -28547,7 +32936,7 @@ void CompilerIDE::restoreNormalModeSettings()
             CodeEditor *editor = editorAt(i);
             if (editor)
             {
-                editor->enableAllCompletion();
+                editor->setCompletionEnabled(codeCompletionEnabled);
             }
         }
     }
@@ -28579,8 +32968,39 @@ void CompilerIDE::restoreNormalModeSettings()
         }
     }
 
-    terminalDock->setVisible(originalTerminalVisible);
-    terminalShowAct->setEnabled(true);
+    for (int i = 0; i < tabWidget->count(); ++i)
+    {
+        applyEditorCompetitionSettings(editorAt(i));
+    }
+    if (comp_disableTerminal)
+    {
+        terminalDock->setEnabled(true);
+        terminalDock->setVisible(originalTerminalVisible);
+        terminalShowAct->setEnabled(comp_originalTerminalEnabled);
+    }
+    if (formatCodeAct)
+    {
+        formatCodeAct->setEnabled(comp_originalFormatEnabled);
+    }
+    if (formatCodeSettingsAct)
+    {
+        formatCodeSettingsAct->setEnabled(true);
+    }
+    if (openProjectAct && comp_disableProjectManager)
+    {
+        openProjectAct->setEnabled(comp_originalProjectEnabled);
+    }
+    if (competitiveCompanionPanel)
+    {
+        competitiveCompanionPanel->setEnabled(true);
+        competitiveCompanionPanel->show();
+    }
+    if (comp_restoreCompanion && !competitiveCompanionServer)
+    {
+        startCompetitiveCompanionServer();
+    }
+    comp_restoreCompanion = false;
+    comp_disabledExtraFeatures.clear();
 }
 
 void CompilerIDE::startCountdownTimer()
@@ -28606,7 +33026,7 @@ void CompilerIDE::startCountdownTimer()
             competitionTimer->start(1000);
         }
 
-        outputEdit->appendPlainText(tr("倒计时开始: %1 分钟").arg(minutes));
+        appendIDEOutputLine(outputEdit, tr("倒计时开始: %1 分钟").arg(minutes));
     }
 }
 
@@ -28629,7 +33049,7 @@ void CompilerIDE::startStopwatchTimer()
         pauseBtn->setText(tr("暂停"));
     }
 
-    outputEdit->appendPlainText(tr("正计时开始"));
+    appendIDEOutputLine(outputEdit, tr("正计时开始"));
 }
 
 void CompilerIDE::stopCompetitionTimer()
@@ -28637,7 +33057,7 @@ void CompilerIDE::stopCompetitionTimer()
     if (competitionTimer && competitionTimer->isActive())
     {
         competitionTimer->stop();
-        outputEdit->appendPlainText(tr("计时器已停止"));
+        appendIDEOutputLine(outputEdit, tr("计时器已停止"));
     }
 }
 
@@ -28660,7 +33080,7 @@ void CompilerIDE::resetCompetitionTimer()
     pauseBtn->setText(tr("开始"));
 
     updateTimerDisplay();
-    outputEdit->appendPlainText(tr("计时器已重置"));
+    appendIDEOutputLine(outputEdit, tr("计时器已重置"));
 }
 
 void CompilerIDE::onCompetitionModeToggled(bool enabled)
@@ -28685,10 +33105,6 @@ void CompilerIDE::checkDisabledFeature(const QString &featureName)
     bool showWarning = false;
 
     if (featureName == "codeCompletion" && comp_disableCodeCompletion)
-    {
-        showWarning = true;
-    }
-    else if (featureName == "deepSeek" && comp_disableDeepSeek)
     {
         showWarning = true;
     }
@@ -29040,10 +33456,17 @@ void CompilerIDE::createDockWindows()
     outputDock->setAllowedAreas(Qt::BottomDockWidgetArea);
     outputDock->setStyleSheet("QDockWidget { border: none; } QDockWidget::title { background: transparent; }");
 
-    outputEdit = new QPlainTextEdit;
+    QWidget *outputPanel = createIDEFluentLog(outputDock, outputEdit);
 
+    outputPanel->setAccessibleName(tr("输出"));
     QFont outputFont("Consolas", 11, QFont::Bold);
+    if (auto *field = dynamic_cast<fluent::textfields::TextEdit *>(outputPanel))
+    {
+        field->setLineHeight(QFontMetrics(outputFont, outputEdit).height() + 3);
+    }
     outputEdit->setFont(outputFont);
+    outputEdit->document()->setDefaultFont(outputFont);
+    compactIDEOutputBlocks(outputEdit);
 
     outputEdit->setReadOnly(true);
     outputEdit->setWordWrapMode(QTextOption::NoWrap);
@@ -29090,7 +33513,7 @@ void CompilerIDE::createDockWindows()
                 resetOutputHorizontalScroll();
             });
 
-    outputDock->setWidget(outputEdit);
+    outputDock->setWidget(outputPanel);
 
     addDockWidget(Qt::BottomDockWidgetArea, outputDock);
 
@@ -29098,7 +33521,13 @@ void CompilerIDE::createDockWindows()
 
     errorDock->setAllowedAreas(Qt::BottomDockWidgetArea);
 
-    errorTableWidget = new QTableWidget;
+    errorTableWidget = new IDEFluentErrorTable(errorDock);
+    errorTableWidget->setAccessibleName(tr("错误信息"));
+    errorTableWidget->setShowGrid(false);
+    errorTableWidget->verticalHeader()->setVisible(false);
+    errorTableWidget->verticalHeader()->setDefaultSectionSize(28);
+    errorTableWidget->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    errorTableWidget->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     errorTableWidget->setColumnCount(4);
     errorTableWidget->setHorizontalHeaderLabels(QStringList()
                                                 << tr("单元") << tr("行号") << tr("列号") << tr("错误信息"));
@@ -29144,6 +33573,9 @@ void CompilerIDE::createDockWindows()
             "}");
     }
 
+    applySnippetThemeOverrides(errorTableWidget, themeMode);
+    errorTableWidget->onThemeUpdated();
+
     connect(errorTableWidget, &QTableWidget::cellClicked, [this](int row, int column)
             {
                 this->showErrorInCode(row, column);
@@ -29158,6 +33590,7 @@ void CompilerIDE::createDockWindows()
     errorDock->raise();
 
     projectManager = new ProjectManager(this);
+    projectManager->setTheme(themeMode);
     projectDock = new QDockWidget(tr("项目管理器"), this);
     projectDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     projectDock->setWidget(projectManager);
@@ -29214,6 +33647,61 @@ void CompilerIDE::showBuildPanels(bool activateErrorPanel)
 }
 
 
+class IDEFindCheckBox final : public QCheckBox
+{
+public:
+    explicit IDEFindCheckBox(const QString &text, QWidget *parent = nullptr)
+        : QCheckBox(text, parent)
+    {
+        setMinimumHeight(30);
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(fontMetrics().horizontalAdvance(text()) + 38, qMax(30, fontMetrics().height() + 8));
+    }
+
+protected:
+    bool hitButton(const QPoint &position) const override
+    {
+        return rect().contains(position);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        const QColor accent = dark ? QColor("#60C5EF") : QColor("#0078D4");
+        const QColor foreground = palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, QPalette::WindowText);
+        const QRectF indicator(2, (height() - 20) / 2.0, 20, 20);
+        const bool checked = checkState() != Qt::Unchecked;
+        painter.setPen(QPen(checked ? accent : foreground, 1.2));
+        painter.setBrush(checked ? QBrush(accent) : QBrush(Qt::NoBrush));
+        painter.drawRoundedRect(indicator, 4, 4);
+        if (checked)
+        {
+            QPen pen(dark ? QColor("#18252C") : QColor(Qt::white), 2.0);
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            painter.setPen(pen);
+            QPainterPath mark;
+            mark.moveTo(indicator.left() + 4.5, indicator.center().y());
+            mark.lineTo(indicator.left() + 8.5, indicator.center().y() + 4);
+            mark.lineTo(indicator.right() - 4, indicator.center().y() - 4);
+            painter.drawPath(mark);
+        }
+        painter.setPen(foreground);
+        painter.drawText(QRect(30, 0, width() - 30, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+        if (hasFocus())
+        {
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(foreground, 1, Qt::DotLine));
+            painter.drawRoundedRect(rect().adjusted(0, 1, -1, -1), 3, 3);
+        }
+    }
+};
+
 void CompilerIDE::createFindDialog()
 {
     findDialog = new QDialog(this);
@@ -29224,27 +33712,27 @@ void CompilerIDE::createFindDialog()
 
     QFormLayout *formLayout = new QFormLayout;
 
-    findEdit = new QLineEdit;
-    replaceEdit = new QLineEdit;
+    findEdit = new fluent::textfields::LineEdit(findDialog);
+    replaceEdit = new fluent::textfields::LineEdit(findDialog);
 
-    formLayout->addRow(tr("查找:"), findEdit);
-    formLayout->addRow(tr("替换为:"), replaceEdit);
+    formLayout->addRow(new fluent::textfields::Label(tr("查找:"), findDialog), findEdit);
+    formLayout->addRow(new fluent::textfields::Label(tr("替换为:"), findDialog), replaceEdit);
 
     QHBoxLayout *optionsLayout = new QHBoxLayout;
-    caseSensitiveCheck = new QCheckBox(tr("区分大小写"));
-    wholeWordCheck = new QCheckBox(tr("全字匹配"));
-    regexCheck = new QCheckBox(tr("正则表达式"));
+    caseSensitiveCheck = new IDEFindCheckBox(tr("区分大小写"), findDialog);
+    wholeWordCheck = new IDEFindCheckBox(tr("全字匹配"), findDialog);
+    regexCheck = new IDEFindCheckBox(tr("正则表达式"), findDialog);
 
     optionsLayout->addWidget(caseSensitiveCheck);
     optionsLayout->addWidget(wholeWordCheck);
     optionsLayout->addWidget(regexCheck);
 
     QHBoxLayout *buttonLayout = new QHBoxLayout;
-    findNextButton = new QPushButton(tr("查找下一个"));
-    findPrevButton = new QPushButton(tr("查找上一个"));
-    replaceButton = new QPushButton(tr("替换"));
-    replaceAllButton = new QPushButton(tr("全部替换"));
-    QPushButton *closeButton = new QPushButton(tr("关闭"));
+    findNextButton = new fluent::basicinput::Button(tr("查找下一个"));
+    findPrevButton = new fluent::basicinput::Button(tr("查找上一个"));
+    replaceButton = new fluent::basicinput::Button(tr("替换"));
+    replaceAllButton = new fluent::basicinput::Button(tr("全部替换"));
+    fluent::basicinput::Button *closeButton = new fluent::basicinput::Button(tr("关闭"));
 
     buttonLayout->addWidget(findNextButton);
     buttonLayout->addWidget(findPrevButton);
@@ -29257,10 +33745,14 @@ void CompilerIDE::createFindDialog()
     layout->addLayout(buttonLayout);
 
     findDialog->setLayout(layout);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setSpacing(12);
+    findNextButton->setFluentStyle(fluent::basicinput::Button::Accent);
+    applySnippetThemeOverrides(findDialog, themeMode);
 
-    connect(findNextButton, &QPushButton::clicked, this, &CompilerIDE::findNext);
-    connect(findPrevButton, &QPushButton::clicked, this, &CompilerIDE::findPrevious);
-    connect(replaceButton, &QPushButton::clicked, [this]()
+    connect(findNextButton, &fluent::basicinput::Button::clicked, this, &CompilerIDE::findNext);
+    connect(findPrevButton, &fluent::basicinput::Button::clicked, this, &CompilerIDE::findPrevious);
+    connect(replaceButton, &fluent::basicinput::Button::clicked, [this]()
             {
                 if (currentEditor())
                 {
@@ -29272,7 +33764,7 @@ void CompilerIDE::createFindDialog()
                     findNext();
                 }
             });
-    connect(replaceAllButton, &QPushButton::clicked, [this]()
+    connect(replaceAllButton, &fluent::basicinput::Button::clicked, [this]()
             {
                 if (!currentEditor())
                 {
@@ -29293,7 +33785,269 @@ void CompilerIDE::createFindDialog()
 
                 QMessageBox::information(this, tr("替换完成"), tr("已替换 %1 个匹配项").arg(count));
             });
-    connect(closeButton, &QPushButton::clicked, findDialog, &QDialog::hide);
+    connect(closeButton, &fluent::basicinput::Button::clicked, findDialog, &QDialog::hide);
+}
+
+void CompilerIDE::showCodeFormatSettings()
+{
+    if (competitionMode)
+    {
+        return;
+    }
+    CodeFormatPreferences preferences = CodeFormatPreferences::load();
+    const QString clangPath = findFormatExecutable("clang-format", compilerPath);
+    const QString clangdPath = findFormatExecutable("clangd", compilerPath);
+    const QString astylePath = findFormatExecutable("astyle", compilerPath);
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("格式化代码设置"));
+    dialog.resize(700, 480);
+    QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    QGroupBox *engines = new QGroupBox(tr("格式化引擎"), &dialog);
+    QVBoxLayout *engineLayout = new QVBoxLayout(engines);
+    QButtonGroup *group = new QButtonGroup(&dialog);
+    const QStringList names = {tr("CompilerIDE 自研美化工具（默认）"), tr("基于 clang-format 引擎美化"), tr("基于 AStyle 美化")};
+    for (int i = 0; i < names.size(); ++i)
+    {
+        QRadioButton *button = new QRadioButton(names.at(i), engines);
+        group->addButton(button, i);
+        engineLayout->addWidget(button);
+        button->setChecked(i == preferences.engine);
+    }
+    layout->addWidget(engines);
+    QLabel *notice = new QLabel(tr("此设置仅影响工具菜单中的“格式化代码”（Ctrl+Shift+F）。实时美化保持原有行为。"), &dialog);
+    notice->setWordWrap(true);
+    layout->addWidget(notice);
+    QStackedWidget *pages = new QStackedWidget(&dialog);
+    QWidget *builtin = new QWidget(pages);
+    QVBoxLayout *builtinLayout = new QVBoxLayout(builtin);
+    builtinLayout->addStretch();
+    pages->addWidget(builtin);
+    const int currentIndex = tabWidget->currentIndex();
+    QString previewFileName = currentIndex >= 0 ? tabWidget->tabToolTip(currentIndex) : QString();
+    if (previewFileName.isEmpty() || !QFileInfo(previewFileName).isAbsolute())
+    {
+        previewFileName = QDir(QDir::currentPath()).absoluteFilePath(QStringLiteral("untitled.cpp"));
+    }
+    auto createExternalPage = [&](bool clang)
+    {
+        QWidget *page = new QWidget(pages);
+        QFormLayout *form = new QFormLayout(page);
+        QLineEdit *style = new QLineEdit(clang ? preferences.clangStyle : preferences.astyleStyle, page);
+        style->setPlaceholderText(clang ? tr("LLVM、Google、file 或 {BasedOnStyle: LLVM, ...}") : tr("allman、java、kr、linux、google 等"));
+        QPlainTextEdit *arguments = new QPlainTextEdit(clang ? preferences.clangArguments : preferences.astyleArguments, page);
+        arguments->setPlaceholderText(clang ? tr("例如：--sort-includes=false --fallback-style=LLVM") : tr("例如：--add-braces --indent=spaces=4 --pad-oper"));
+        arguments->setMaximumHeight(76);
+        QPlainTextEdit *preview = new QPlainTextEdit(page);
+        preview->setReadOnly(true);
+        preview->setMaximumHeight(100);
+        if (clang && clangPath.isEmpty())
+        {
+            arguments->setPlaceholderText(tr("仅 clangd 时请留空；风格参数可写入上方 YAML 配置"));
+        }
+        form->addRow(tr("美化风格："), style);
+        form->addRow(tr("附加命令参数："), arguments);
+        form->addRow(tr("实际命令预览："), preview);
+        auto refresh = [=]()
+        {
+            QString program = clang ? (clangPath.isEmpty() ? clangdPath : clangPath) : astylePath;
+            if (program.isEmpty())
+            {
+                preview->clear();
+                preview->setPlaceholderText(clang ? QStringLiteral("clang-format.exe / clangd.exe not found") : QStringLiteral("astyle.exe not found"));
+                return;
+            }
+            QStringList args;
+            if (clang && clangPath.isEmpty())
+            {
+                args << "--background-index=false" << "--clang-tidy=false" << "--enable-config=false";
+            }
+            else if (clang)
+            {
+                args << ("--assume-filename=" + previewFileName) << ("--style=" + style->text().trimmed());
+                args.append(formatArguments(arguments->toPlainText()));
+            }
+            else
+            {
+                args << "--options=none" << "--project=none" << "--mode=c" << ("--style=" + style->text().trimmed());
+                args.append(formatArguments(arguments->toPlainText()));
+            }
+            for (QString &arg : args)
+            {
+                arg = quoteFormatArgument(arg);
+            }
+            QString command = quoteFormatArgument(QDir::toNativeSeparators(program)) + ' ' + args.join(' ');
+            preview->setPlainText(command);
+        };
+        connect(style, &QLineEdit::textChanged, page, refresh);
+        connect(arguments, &QPlainTextEdit::textChanged, page, refresh);
+        refresh();
+        pages->addWidget(page);
+        return qMakePair(style, arguments);
+    };
+    const auto clangWidgets = createExternalPage(true);
+    const auto astyleWidgets = createExternalPage(false);
+    pages->setCurrentIndex(preferences.engine);
+    connect(group, &QButtonGroup::idClicked, pages, &QStackedWidget::setCurrentIndex);
+    layout->addWidget(pages, 1);
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+    buttons->button(QDialogButtonBox::RestoreDefaults)->setText(tr("恢复默认"));
+    connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, &dialog, [&]()
+    {
+        const CodeFormatPreferences defaults;
+        group->button(0)->setChecked(true);
+        pages->setCurrentIndex(0);
+        clangWidgets.first->setText(defaults.clangStyle);
+        clangWidgets.second->setPlainText(defaults.clangArguments);
+        astyleWidgets.first->setText(defaults.astyleStyle);
+        astyleWidgets.second->setPlainText(defaults.astyleArguments);
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]()
+    {
+        preferences.engine = group->checkedId();
+        preferences.clangStyle = clangWidgets.first->text().trimmed();
+        preferences.clangArguments = clangWidgets.second->toPlainText().trimmed();
+        preferences.astyleStyle = astyleWidgets.first->text().trimmed();
+        preferences.astyleArguments = astyleWidgets.second->toPlainText().trimmed();
+        if (preferences.engine != 0)
+        {
+            const bool clang = preferences.engine == 1;
+            const QString style = clang ? preferences.clangStyle : preferences.astyleStyle;
+            if (style.isEmpty() || (!clang && !QRegularExpression(QStringLiteral("^[A-Za-z0-9-]+$")).match(style).hasMatch()))
+            {
+                QMessageBox::warning(&dialog, tr("格式化代码设置"), tr("请输入有效的美化风格。"));
+                return;
+            }
+            const QStringList extra = formatArguments(clang ? preferences.clangArguments : preferences.astyleArguments);
+            if (clang && clangPath.isEmpty() && !extra.isEmpty())
+            {
+                QMessageBox::warning(&dialog, tr("格式化代码设置"), tr("独立 clang-format 命令行参数需要 clang-format.exe。仅有 clangd.exe 时，请将风格选项写入美化风格字段。"));
+                return;
+            }
+            const QString error = validateFormatArguments(extra, clang);
+            if (!error.isEmpty())
+            {
+                QMessageBox::warning(&dialog, tr("格式化代码设置"), error);
+                return;
+            }
+        }
+        preferences.save();
+        dialog.accept();
+    });
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void CompilerIDE::formatWithExternalEngine(CodeEditor *editor, const CodeFormatPreferences &preferences)
+{
+    const bool clang = preferences.engine == 1;
+    const QString style = clang ? preferences.clangStyle : preferences.astyleStyle;
+    const QStringList extra = formatArguments(clang ? preferences.clangArguments : preferences.astyleArguments);
+    const QString error = validateFormatArguments(extra, clang);
+    if (!error.isEmpty())
+    {
+        QMessageBox::warning(this, tr("格式化代码"), error);
+        return;
+    }
+    QString program = findFormatExecutable(clang ? "clang-format" : "astyle", compilerPath);
+    bool useClangd = false;
+    if (clang && program.isEmpty())
+    {
+        program = findFormatExecutable("clangd", compilerPath);
+        useClangd = !program.isEmpty();
+    }
+    if (program.isEmpty())
+    {
+        QMessageBox::warning(this, tr("格式化代码"), clang ? tr("未找到 clang-format.exe 或 clangd.exe。") : tr("未找到 AStyle.exe。"));
+        return;
+    }
+    if (useClangd && !extra.isEmpty())
+    {
+        QMessageBox::warning(this, tr("格式化代码"), tr("当前仅找到 clangd.exe。附加 clang-format 命令行参数需要 clang-format.exe，请清空附加参数或安装该程序。"));
+        return;
+    }
+    if (style.trimmed().isEmpty() || (!clang && !QRegularExpression(QStringLiteral("^[A-Za-z0-9-]+$")).match(style).hasMatch()))
+    {
+        QMessageBox::warning(this, tr("格式化代码"), tr("美化风格无效，请检查格式化代码设置。"));
+        return;
+    }
+    const int index = tabWidget->indexOf(editor);
+    QString fileName = index >= 0 ? tabWidget->tabToolTip(index) : QString();
+    if (fileName.isEmpty() || !QFileInfo(fileName).isAbsolute())
+    {
+        fileName = QDir(QDir::currentPath()).absoluteFilePath(QStringLiteral("untitled.cpp"));
+    }
+    const QString directory = QFileInfo(fileName).absolutePath();
+    QStringList args;
+    if (clang)
+    {
+        args << ("--assume-filename=" + fileName) << ("--style=" + style);
+    }
+    else
+    {
+        args << "--options=none" << "--project=none" << "--mode=c" << ("--style=" + style);
+    }
+    args.append(extra);
+    const QString source = editor->toPlainText();
+    if (source.trimmed().isEmpty())
+    {
+        statusBar()->showMessage(tr("当前文件没有需要格式化的代码"), 3000);
+        return;
+    }
+    const int revision = editor->document()->revision();
+    const QPointer<CodeEditor> guard(editor);
+    const auto result = std::make_shared<CodeFormatResult>();
+    externalFormatRunning = true;
+    statusBar()->showMessage(tr("正在格式化代码..."));
+    QThread *worker = QThread::create([result, program, args, source, directory, useClangd, style, fileName]()
+    {
+        *result = useClangd ? runClangdFormatting(program, style, source, fileName) : runFormatProcess(program, args, source, directory);
+    });
+    connect(worker, &QThread::finished, this, [this, result, guard, revision, source]()
+    {
+        externalFormatRunning = false;
+        if (!guard || tabWidget->indexOf(guard.data()) < 0 || competitionMode || guard->isReadOnly())
+        {
+            statusBar()->showMessage(tr("已取消应用格式化结果"), 3000);
+            return;
+        }
+        if (guard->document()->revision() != revision || guard->toPlainText() != source)
+        {
+            statusBar()->showMessage(tr("格式化期间代码已改变，结果未应用，请重新格式化"), 5000);
+            return;
+        }
+        if (!result->error.isEmpty())
+        {
+            QMessageBox::warning(this, tr("格式化代码失败"), result->error);
+            statusBar()->showMessage(tr("代码格式化失败，原代码未修改"), 5000);
+            return;
+        }
+        if (result->text != source)
+        {
+            const QTextCursor old = guard->textCursor();
+            const int line = old.blockNumber();
+            const int column = old.positionInBlock();
+            const int vertical = guard->verticalScrollBar()->value();
+            const int horizontal = guard->horizontalScrollBar()->value();
+            QTextCursor cursor(guard->document());
+            cursor.beginEditBlock();
+            cursor.select(QTextCursor::Document);
+            cursor.insertText(result->text);
+            cursor.endEditBlock();
+            const QTextBlock block = guard->document()->findBlockByNumber(qMin(line, guard->document()->blockCount() - 1));
+            QTextCursor restored(block);
+            restored.setPosition(block.position() + qMin(column, block.length() - 1));
+            guard->setTextCursor(restored);
+            guard->verticalScrollBar()->setValue(vertical);
+            guard->horizontalScrollBar()->setValue(horizontal);
+        }
+        appendIDEOutputLine(outputEdit, tr("√ 代码格式化完成"));
+        statusBar()->showMessage(tr("代码格式化完成"), 3000);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
 }
 
 void CompilerIDE::formatAllCode()
@@ -29309,6 +34063,23 @@ void CompilerIDE::formatAllCode()
     {
         QMessageBox::warning(this, tr("警告"),
                              tr("竞赛模式下不支持代码格式化功能"));
+        return;
+    }
+
+    if (editor->isReadOnly())
+    {
+        QMessageBox::warning(this, tr("格式化代码"), tr("当前编辑器处于只读状态。"));
+        return;
+    }
+    if (externalFormatRunning)
+    {
+        statusBar()->showMessage(tr("已有格式化任务正在运行"), 3000);
+        return;
+    }
+    const CodeFormatPreferences preferences = CodeFormatPreferences::load();
+    if (preferences.engine != 0)
+    {
+        formatWithExternalEngine(editor, preferences);
         return;
     }
 
@@ -29402,7 +34173,7 @@ void CompilerIDE::formatAllCode()
     originalCursor.setPosition(qMin(originalPosition, editor->document()->characterCount() - 1));
     editor->setTextCursor(originalCursor);
 
-    outputEdit->appendPlainText(tr("√ 代码格式化完成"));
+    appendIDEOutputLine(outputEdit, tr("√ 代码格式化完成"));
     statusBar()->showMessage(tr("代码格式化完成"), 3000);
 }
 
@@ -29623,25 +34394,7 @@ void CompilerIDE::readSettings()
             editor->setLineNumbersEnabled(lineNumbers);
             editor->setThemeMode(themeMode);
             editor->setEditorFont(editorFont);
-            if (codeCompletionEnabled)
-            {
-                editor->setCompletionEnabled(true);
-                editor->setCompetitionMode(false);
-            }
-            else
-            {
-                editor->setCompletionEnabled(false);
-                editor->setCompetitionMode(true);
-            }
-
-            if (competitionMode && comp_disableCodeCompletion)
-            {
-                editor->disableAllCompletion();
-            }
-            else
-            {
-                editor->enableAllCompletion();
-            }
+            applyEditorCompetitionSettings(editor);
         }
     }
 
@@ -29825,11 +34578,8 @@ bool CompilerIDE::maybeSaveAll()
             fileName.chop(1);
         }
 
-        const QMessageBox::StandardButton choice = QMessageBox::warning(
-            this, tr("Compiler IDE"),
-            tr("Markdown 文档 %1 尚未保存，是否保存更改？").arg(fileName),
-            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
-            QMessageBox::Save);
+        const QMessageBox::StandardButton choice = confirmMarkdownSave(
+            this, tr("Markdown 文档 %1 尚未保存，是否保存更改？").arg(fileName));
         if (choice == QMessageBox::Cancel)
         {
             return false;
@@ -29842,13 +34592,11 @@ bool CompilerIDE::maybeSaveAll()
         QString filePath = m_markdownFilePaths.value(markdownEditor);
         if (filePath.isEmpty())
         {
-            filePath = QFileDialog::getSaveFileName(
-                this, tr("另存为"), QDir::homePath() + "/" + fileName,
-                tr("Markdown 文件 (*.md *.markdown)"));
-            if (filePath.isEmpty())
+            if (!saveAs())
             {
                 return false;
             }
+            continue;
         }
 
         if (!saveMarkdownFile(markdownEditor, filePath))
@@ -29887,6 +34635,10 @@ void CompilerIDE::stopCompetitiveCompanionServer()
 
 void CompilerIDE::startCompetitiveCompanionServer()
 {
+    if (competitionFeatureBlocked(tr("Competitive Companion")))
+    {
+        return;
+    }
     stopCompetitiveCompanionServer();
 
     competitiveCompanionServer = new QTcpServer(this);
@@ -29899,7 +34651,7 @@ void CompilerIDE::startCompetitiveCompanionServer()
 
 void CompilerIDE::tryStartCompetitiveCompanionServer(int attempt, quint64 generation)
 {
-    if (generation != competitiveCompanionListenGeneration || !competitiveCompanionServer)
+    if (competitionMode || generation != competitiveCompanionListenGeneration || !competitiveCompanionServer)
     {
         return;
     }
@@ -29957,7 +34709,7 @@ void CompilerIDE::tryStartCompetitiveCompanionServer(int attempt, quint64 genera
 
 void CompilerIDE::acceptCompetitiveCompanionConnections()
 {
-    if (!competitiveCompanionServer)
+    if (competitionMode || !competitiveCompanionServer)
     {
         return;
     }
@@ -30002,7 +34754,7 @@ void CompilerIDE::acceptCompetitiveCompanionConnections()
 
 void CompilerIDE::processCompetitiveCompanionSocket(QTcpSocket *socket)
 {
-    if (!socket || socket->property("ccRequestHandled").toBool())
+    if (competitionMode || !socket || socket->property("ccRequestHandled").toBool())
     {
         return;
     }
@@ -30965,6 +35717,10 @@ void CompilerIDE::setCompetitiveCompanionPanelExpanded(bool expanded, bool persi
 
 void CompilerIDE::resetCompetitiveCompanionAndRestart()
 {
+    if (competitionMode)
+    {
+        return;
+    }
     competitiveCompanionProblemUrl.clear();
     if (competitiveCompanionOpenProblemButton)
     {
@@ -32790,6 +37546,10 @@ static bool loadTestsFromZip(const QString &zipPath, ZipImportResult *result,
 
 void CompilerIDE::importTestsFromZip()
 {
+    if (competitionFeatureBlocked(tr("数据评测器")))
+    {
+        return;
+    }
     if (isSilentCompiling || isRunningAllTests || testWarmupProcess ||
         (testTimer && testTimer->isActive()) ||
         (testProcess && testProcess->state() != QProcess::NotRunning))
@@ -32844,7 +37604,7 @@ void CompilerIDE::importTestsFromZip()
     showFloatingMessage(summary, 3500, false);
     if (outputEdit)
     {
-        outputEdit->appendPlainText(tr("[ZIP 导入] %1").arg(summary));
+        appendIDEOutputLine(outputEdit, tr("[ZIP 导入] %1").arg(summary));
     }
 
     QStringList details;
@@ -32881,6 +37641,14 @@ void CompilerIDE::importTestsFromZip()
 bool CompilerIDE::importCompetitiveCompanionProblem(const QJsonObject &problem,
                                                     QString *errorMessage)
 {
+    if (competitionFeatureBlocked(tr("Competitive Companion")))
+    {
+        if (errorMessage)
+        {
+            errorMessage->clear();
+        }
+        return false;
+    }
     const QString problemName = problem.value("name").toString().trimmed();
     if (problemName.isEmpty())
     {
@@ -33018,7 +37786,7 @@ bool CompilerIDE::importCompetitiveCompanionProblem(const QJsonObject &problem,
     statusBar()->showMessage(summary, 6000);
     if (outputEdit)
     {
-        outputEdit->appendPlainText(
+        appendIDEOutputLine(outputEdit,
             tr("[Competitive Companion] %1：%2")
                 .arg(problemName, summary));
     }
@@ -33275,6 +38043,10 @@ companionDetailsLayout->addWidget(competitiveCompanionProblemLabel);
 
 void CompilerIDE::showSampleTester()
 {
+    if (competitionFeatureBlocked(tr("数据评测器")))
+    {
+        return;
+    }
     if (rightSidebar)
     {
         rightSidebar->switchToFeature(tr("数据评测器"));
@@ -33772,6 +38544,10 @@ void CompilerIDE::removeTestCase()
 
 void CompilerIDE::runSingleTest()
 {
+    if (competitionFeatureBlocked(tr("数据评测器")))
+    {
+        return;
+    }
     QPushButton *btn = qobject_cast<QPushButton *>(sender());
     if (!btn)
     {
@@ -33794,6 +38570,10 @@ void CompilerIDE::runSingleTest()
 
 void CompilerIDE::runAllTests()
 {
+    if (competitionFeatureBlocked(tr("数据评测器")))
+    {
+        return;
+    }
     if (testCaseWidgets.isEmpty())
     {
         QMessageBox::information(this, tr("提示"), tr("请先添加测试点"));
@@ -33845,7 +38625,7 @@ void CompilerIDE::silentCompileForTest()
     if (!QFile::exists(compilerPath))
     {
         QString errorMsg = tr("编译器路径不存在: %1").arg(compilerPath);
-outputEdit->appendPlainText(errorMsg);
+appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
         updateErrorTable(accumulatedErrors, accumulatedWarnings);
 
@@ -33918,7 +38698,7 @@ outputEdit->appendPlainText(errorMsg);
                     updateTestCaseResult(currentTestIndex, "CE", 0, "");
                 }
 
-                outputEdit->appendPlainText(tr("编译器启动失败，请检查编译器路径"));
+                appendIDEOutputLine(outputEdit, tr("编译器启动失败，请检查编译器路径"), errorFormat);
                 statusBar()->showMessage(tr("编译器启动失败"), 3000);
 
                 silentCompileProcess->deleteLater();
@@ -34806,21 +39586,7 @@ void CompilerIDE::loadFile(const QString &fileName)
         new CppHighlighter(editor->document());
         editor->setThemeMode(themeMode);
 
-        if (codeCompletionEnabled)
-        {
-            editor->setCompletionEnabled(true);
-            editor->setCompetitionMode(false);
-        }
-        else
-        {
-            editor->setCompletionEnabled(false);
-            editor->setCompetitionMode(true);
-        }
-
-        if (competitionMode && comp_disableCodeCompletion)
-        {
-            editor->disableAllCompletion();
-        }
+        applyEditorCompetitionSettings(editor);
 
         editorEasyXFlags[editor] = isEasyX;
         editorEncodings[editor] = "UTF-8";
@@ -34840,13 +39606,13 @@ void CompilerIDE::loadFile(const QString &fileName)
                                            if (added)
                                            {
                                                debugger->setBreakpoint(fileName, line);
-                                               outputEdit->appendPlainText(
+                                               appendIDEOutputLine(outputEdit,
                                                    tr("断点已添加: %1:%2").arg(fileName).arg(line));
                                            }
                                            else
                                            {
                                                debugger->removeBreakpoint(fileName, line);
-                                               outputEdit->appendPlainText(
+                                               appendIDEOutputLine(outputEdit,
                                                    tr("断点已移除: %1:%2").arg(fileName).arg(line));
                                            }
                                        });
@@ -35441,21 +40207,7 @@ void CompilerIDE::loadFile(const QString &fileName)
     new CppHighlighter(editor->document());
     editor->setThemeMode(themeMode);
 
-    if (codeCompletionEnabled)
-    {
-        editor->setCompletionEnabled(true);
-        editor->setCompetitionMode(false);
-    }
-    else
-    {
-        editor->setCompletionEnabled(false);
-        editor->setCompetitionMode(true);
-    }
-
-    if (competitionMode && comp_disableCodeCompletion)
-    {
-        editor->disableAllCompletion();
-    }
+    applyEditorCompetitionSettings(editor);
 
     QString fileKey = "file_" + QFileInfo(fileName).absoluteFilePath() + "_isEasyX";
     bool isEasyX = settings.value(fileKey, false).toBool();
@@ -35476,12 +40228,12 @@ void CompilerIDE::loadFile(const QString &fileName)
                                        if (added)
                                        {
                                            debugger->setBreakpoint(fileName, line);
-                                           outputEdit->appendPlainText(tr("断点已添加: %1:%2").arg(fileName).arg(line));
+                                           appendIDEOutputLine(outputEdit, tr("断点已添加: %1:%2").arg(fileName).arg(line));
                                        }
                                        else
                                        {
                                            debugger->removeBreakpoint(fileName, line);
-                                           outputEdit->appendPlainText(tr("断点已移除: %1:%2").arg(fileName).arg(line));
+                                           appendIDEOutputLine(outputEdit, tr("断点已移除: %1:%2").arg(fileName).arg(line));
                                        }
                                    });
             });
@@ -35565,6 +40317,19 @@ void CompilerIDE::loadMarkdownFile(const QString &fileName)
     watchOpenedFile(fileName);
     addToRecentFiles(fileName);
     statusBar()->showMessage(tr("Markdown 文件已加载"), 2000);
+}
+
+static QMessageBox::StandardButton confirmMarkdownSave(QWidget *parent, const QString &message)
+{
+    QMessageBox box(QMessageBox::Warning, QObject::tr("Compiler IDE"), message,
+                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, parent);
+    box.button(QMessageBox::Save)->setText(QObject::tr("保存"));
+    box.button(QMessageBox::Discard)->setText(QObject::tr("不保存"));
+    box.button(QMessageBox::Cancel)->setText(QObject::tr("取消"));
+    box.setDefaultButton(QMessageBox::Save);
+    box.setEscapeButton(QMessageBox::Cancel);
+    box.exec();
+    return box.clickedButton() ? box.standardButton(box.clickedButton()) : QMessageBox::Cancel;
 }
 
 bool CompilerIDE::saveMarkdownFile(MarkdownEditor *editor, const QString &fileName)
@@ -36193,8 +40958,8 @@ void CompilerIDE::createNewFile(NewFileDialog::FileType fileType)
     if (fileType == NewFileDialog::MarkdownFile)
     {
         MarkdownEditor *mdEditor = new MarkdownEditor(this);
-        mdEditor->setPlainText("# 新建 Markdown 文档\n\n在此输入内容...\n");
-        mdEditor->setDocumentModified(true);
+        mdEditor->setPlainText(defaultMarkdownTemplate);
+        mdEditor->setDocumentModified(false);
 
         connect(mdEditor, &MarkdownEditor::textChanged,
                 this, &CompilerIDE::documentWasModified);
@@ -36205,7 +40970,7 @@ void CompilerIDE::createNewFile(NewFileDialog::FileType fileType)
 
         curFile.clear();
         setWindowFilePath(tabTitle);
-        setWindowModified(true);
+        setWindowModified(false);
         tabWidget->setTabText(index, tabTitle);
         setWindowTitle(tr("Compiler IDE %1").arg(IDE_VERSION));
         return;
@@ -36232,21 +40997,7 @@ void CompilerIDE::createNewFile(NewFileDialog::FileType fileType)
     QSettings settings("CompilerIDE", "Compiler IDE 2.8.6");
     editor->setShowIndentGuides(settings.value("showIndentGuides", true).toBool());
 
-    if (codeCompletionEnabled)
-    {
-        editor->setCompletionEnabled(true);
-        editor->setCompetitionMode(false);
-    }
-    else
-    {
-        editor->setCompletionEnabled(false);
-        editor->setCompetitionMode(true);
-    }
-
-    if (competitionMode && comp_disableCodeCompletion)
-    {
-        editor->disableAllCompletion();
-    }
+    applyEditorCompetitionSettings(editor);
 
     editorEasyXFlags[editor] = isEasyX;
     editorEncodings[editor] = "UTF-8";
@@ -36288,12 +41039,12 @@ void CompilerIDE::createNewFile(NewFileDialog::FileType fileType)
                                         if (added)
                                         {
                                             debugger->setBreakpoint(fileNameCopy, line);
-                                            outputEdit->appendPlainText(tr("断点已添加: %1:%2").arg(fileNameCopy).arg(line));
+                                            appendIDEOutputLine(outputEdit, tr("断点已添加: %1:%2").arg(fileNameCopy).arg(line));
                                         }
                                         else
                                         {
                                             debugger->removeBreakpoint(fileNameCopy, line);
-                                            outputEdit->appendPlainText(tr("断点已移除: %1:%2").arg(fileNameCopy).arg(line));
+                                            appendIDEOutputLine(outputEdit, tr("断点已移除: %1:%2").arg(fileNameCopy).arg(line));
                                         }
                                     });
             });
@@ -36361,6 +41112,7 @@ void CompilerIDE::createNewFile(NewFileDialog::FileType fileType)
 void CompilerIDE::loadTemplateSettings()
 {
     QSettings settings("CompilerIDE", "Compiler IDE 2.8.6");
+    defaultMarkdownTemplate = settings.value("CodeTemplate/Markdown", defaultMarkdownTemplate).toString();
     QString savedNormal = settings.value("CodeTemplate/Normal", "").toString();
     QString savedEasyX = settings.value("CodeTemplate/EasyX", "").toString();
 
@@ -36379,17 +41131,18 @@ void CompilerIDE::saveTemplateSettings()
     QSettings settings("CompilerIDE", "Compiler IDE 2.8.6");
     settings.setValue("CodeTemplate/Normal", defaultNormalTemplate);
     settings.setValue("CodeTemplate/EasyX", defaultEasyXTemplate);
+    settings.setValue("CodeTemplate/Markdown", defaultMarkdownTemplate);
     settings.sync();
 }
 
 void CompilerIDE::showTemplateSettings()
 {
-    QDialog *dialog = new QDialog(this);
+    auto *dialog = new fluent::dialogs_flyouts::Dialog(this);
     dialog->setWindowTitle(tr("代码模板设置"));
     dialog->resize(750, 650);
 
     QVBoxLayout *mainLayout = new QVBoxLayout(dialog);
-    QLabel *infoLabel = new QLabel(tr("设置新建文件时的缺省源代码模板"));
+    fluent::textfields::Label *infoLabel = new fluent::textfields::Label(tr("设置新建文件时的缺省源代码模板"));
     QFont infoFont = infoLabel->font();
     infoFont.setItalic(true);
     infoLabel->setFont(infoFont);
@@ -36401,15 +41154,12 @@ void CompilerIDE::showTemplateSettings()
     QWidget *normalTab = new QWidget;
     QVBoxLayout *normalLayout = new QVBoxLayout(normalTab);
 
-    QLabel *normalLabel = new QLabel(tr("普通项目缺省源代码:"));
+    fluent::textfields::Label *normalLabel = new fluent::textfields::Label(tr("普通项目缺省源代码:"));
     normalLabel->setStyleSheet("font-weight: bold; margin-bottom: 5px;");
 
-    QTextEdit *normalEdit = new QTextEdit;
-    normalEdit->setAcceptRichText(false);
+    auto *normalEdit = new CodeEditor(normalTab);
+    configureIDEEmbeddedCodeEditor(normalEdit, themeMode, editorFont);
     normalEdit->setPlainText(defaultNormalTemplate);
-    normalEdit->setFont(QFont("Consolas", 10));
-    normalEdit->setLineWrapMode(QTextEdit::NoWrap);
-    normalEdit->setTabStopDistance(40);
 
     normalLayout->addWidget(normalLabel);
     normalLayout->addWidget(normalEdit);
@@ -36417,15 +41167,12 @@ void CompilerIDE::showTemplateSettings()
     QWidget *easyxTab = new QWidget;
     QVBoxLayout *easyxLayout = new QVBoxLayout(easyxTab);
 
-    QLabel *easyxLabel = new QLabel(tr("EasyX项目缺省源代码:"));
+    fluent::textfields::Label *easyxLabel = new fluent::textfields::Label(tr("EasyX项目缺省源代码:"));
     easyxLabel->setStyleSheet("font-weight: bold; margin-bottom: 5px;");
 
-    QTextEdit *easyxEdit = new QTextEdit;
-    easyxEdit->setAcceptRichText(false);
+    auto *easyxEdit = new CodeEditor(easyxTab);
+    configureIDEEmbeddedCodeEditor(easyxEdit, themeMode, editorFont);
     easyxEdit->setPlainText(defaultEasyXTemplate);
-    easyxEdit->setFont(QFont("Consolas", 10));
-    easyxEdit->setLineWrapMode(QTextEdit::NoWrap);
-    easyxEdit->setTabStopDistance(40);
 
     easyxLayout->addWidget(easyxLabel);
     easyxLayout->addWidget(easyxEdit);
@@ -36433,23 +41180,62 @@ void CompilerIDE::showTemplateSettings()
     tabWidget->addTab(normalTab, tr("普通项目"));
     tabWidget->addTab(easyxTab, tr("EasyX项目"));
 
-    mainLayout->addWidget(tabWidget);
+    QWidget *markdownTab = new QWidget;
+    auto *markdownLayout = new QVBoxLayout(markdownTab);
+    auto *markdownEdit = new CodeEditor(markdownTab);
+    configureIDEEmbeddedCodeEditor(markdownEdit, themeMode, editorFont, true);
+    markdownEdit->setTabChangesFocus(true);
+    markdownEdit->setPlainText(defaultMarkdownTemplate);
+
+    markdownLayout->addWidget(new fluent::textfields::Label(tr("Markdown 文件缺省内容:"), markdownTab));
+    markdownLayout->addWidget(markdownEdit, 1);
+    tabWidget->addTab(markdownTab, tr("Markdown 文件"));
+    mainLayout->addWidget(tabWidget, 1);
 
     QHBoxLayout *buttonLayout = new QHBoxLayout;
 
-    QPushButton *resetBtn = new QPushButton(tr("恢复默认模板"));
-    connect(resetBtn, &QPushButton::clicked, [=]()
-            {
-                int ret = QMessageBox::question(
-                    dialog,
-                    tr("确认恢复"),
-                    tr("确定要恢复到默认模板吗？当前的自定义模板将被覆盖。"),
-                    QMessageBox::Yes | QMessageBox::No,
-                    QMessageBox::No);
+    const auto confirmReset = [=](bool all)
+    {
+        const int selected = tabWidget->currentIndex();
+        fluent::dialogs_flyouts::ContentDialog confirmation(dialog);
+        confirmation.setTitle(tr("确认恢复"));
+        confirmation.setPrimaryButtonText(tr("恢复"));
+        confirmation.setCloseButtonText(tr("取消"));
 
-                if (ret == QMessageBox::Yes)
-                {
-                    normalEdit->setPlainText(
+        auto *content = new QWidget;
+        auto *confirmationLayout = new QVBoxLayout(content);
+        confirmationLayout->setContentsMargins(0, 4, 0, 8);
+        auto *label = new fluent::textfields::Label(
+            all ? tr("确定要恢复全部默认模板吗？当前的自定义模板将被覆盖。")
+                : tr("确定将“%1”恢复为默认模板吗？").arg(tabWidget->tabText(selected)),
+            content);
+        label->setWordWrap(true);
+        label->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
+        label->setMinimumHeight(3 * label->fontMetrics().lineSpacing() + 8);
+        content->setMinimumWidth(420);
+        confirmationLayout->addWidget(label);
+        confirmation.setContent(content);
+
+        applySnippetThemeOverrides(&confirmation, themeMode);
+        for (auto *button : confirmation.findChildren<fluent::basicinput::Button *>())
+        {
+            if (button->text() == tr("恢复"))
+            {
+                button->setFluentStyle(fluent::basicinput::Button::Accent);
+            }
+            else if (button->text() == tr("取消"))
+            {
+                button->setFluentStyle(fluent::basicinput::Button::Standard);
+            }
+        }
+
+        if (confirmation.exec() != fluent::dialogs_flyouts::ContentDialog::ResultPrimary)
+        {
+            return;
+        }
+        if (all || selected == 0)
+        {
+            normalEdit->setPlainText(
                         "#include <bits/stdc++.h>\n"
                         "using namespace std;\n"
                         "int main()\n"
@@ -36457,8 +41243,11 @@ void CompilerIDE::showTemplateSettings()
                         "    \n"
                         "    return 0;\n"
                         "}");
+        }
 
-                    easyxEdit->setPlainText(
+        if (all || selected == 1)
+        {
+            easyxEdit->setPlainText(
                         "#include <bits/stdc++.h>\n"
                         "#include <easyx.h>\n"
                         "#include <graphics.h>\n"
@@ -36467,34 +41256,53 @@ void CompilerIDE::showTemplateSettings()
                         "    \n"
                         "    return 0;\n"
                         "}");
+        }
 
-                    QMessageBox::information(dialog, tr("提示"), tr("已恢复为默认模板"));
-                }
-            });
+        if (all || selected == 2)
+        {
+            markdownEdit->setPlainText(QStringLiteral("# 新建 Markdown 文档\n\n在此输入内容...\n"));
+        }
+    };
 
+    auto *resetBtn = new fluent::basicinput::Button(tr("恢复默认模板"), dialog);
+    auto *resetCurrentBtn = new fluent::basicinput::Button(tr("将当前选中模板恢复为默认模板"), dialog);
+    connect(resetBtn, &fluent::basicinput::Button::clicked, dialog, [confirmReset]()
+    {
+        confirmReset(true);
+    });
+    connect(resetCurrentBtn, &fluent::basicinput::Button::clicked, dialog, [confirmReset]()
+    {
+        confirmReset(false);
+    });
     buttonLayout->addWidget(resetBtn);
+    buttonLayout->addWidget(resetCurrentBtn);
     buttonLayout->addStretch();
 
-    QDialogButtonBox *buttonBox = new QDialogButtonBox(
-        QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttonLayout->addWidget(buttonBox);
+    auto *okButton = new fluent::basicinput::Button(tr("确定"), dialog);
+    auto *cancelButton = new fluent::basicinput::Button(tr("取消"), dialog);
+    okButton->setFluentStyle(fluent::basicinput::Button::Accent);
+    buttonLayout->addWidget(okButton);
+    buttonLayout->addWidget(cancelButton);
 
     mainLayout->addLayout(buttonLayout);
 
-    connect(buttonBox, &QDialogButtonBox::accepted, [=]()
+    connect(okButton, &fluent::basicinput::Button::clicked, [=]()
             {
                 defaultNormalTemplate = normalEdit->toPlainText();
                 defaultEasyXTemplate = easyxEdit->toPlainText();
+                defaultMarkdownTemplate = markdownEdit->toPlainText();
                 saveTemplateSettings();
 
-                outputEdit->appendPlainText(tr("√ 代码模板设置已保存"));
+                appendIDEOutputLine(outputEdit, tr("√ 代码模板设置已保存"));
                 statusBar()->showMessage(tr("代码模板设置已保存"), 3000);
 
                 dialog->accept();
             });
 
-    connect(buttonBox, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-dialog->exec();
+    connect(cancelButton, &fluent::basicinput::Button::clicked, dialog, &QDialog::reject);
+    applySnippetThemeOverrides(dialog, themeMode);
+    dialog->exec();
+    delete dialog;
 }
 
 void CompilerIDE::open()
@@ -36513,6 +41321,10 @@ void CompilerIDE::open()
 
 void CompilerIDE::openProject()
 {
+    if (competitionFeatureBlocked(tr("项目管理器")))
+    {
+        return;
+    }
     QString dir = QFileDialog::getExistingDirectory(this, tr("打开项目"), "",
                                                     QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
     if (!dir.isEmpty())
@@ -36524,19 +41336,59 @@ void CompilerIDE::openProject()
 
 bool CompilerIDE::save()
 {
-    if (curFile.isEmpty() || curFile == "")
+    if (!tabWidget || tabWidget->currentIndex() < 0)
+    {
+        return false;
+    }
+
+    QWidget *widget = tabWidget->currentWidget();
+    QString fileName;
+    if (auto *markdownEditor = qobject_cast<MarkdownEditor *>(widget))
+    {
+        fileName = m_markdownFilePaths.value(markdownEditor);
+    }
+    else if (qobject_cast<CodeEditor *>(widget))
+    {
+        fileName = tabWidget->tabToolTip(tabWidget->currentIndex());
+    }
+    else
+    {
+        return false;
+    }
+
+    if (fileName.isEmpty())
     {
         return saveAs();
     }
-    return saveFile(curFile);
+    return saveFile(fileName);
 }
 
 bool CompilerIDE::saveAs()
 {
+    if (!tabWidget || tabWidget->currentIndex() < 0 ||
+        (!currentEditor() && !qobject_cast<MarkdownEditor *>(tabWidget->currentWidget())))
+    {
+        return false;
+    }
+
     QString defaultName = tabWidget->tabText(tabWidget->currentIndex());
     if (defaultName.endsWith("*"))
     {
         defaultName.chop(1);
+    }
+
+    if (MarkdownEditor *markdownEditor = qobject_cast<MarkdownEditor *>(tabWidget->currentWidget()))
+    {
+        const QString oldPath = m_markdownFilePaths.value(markdownEditor);
+        QFileDialog dialog(this, tr("另存为"), oldPath.isEmpty() ? QDir::homePath() + "/" + defaultName : oldPath,
+                           tr("Markdown 文件 (*.md *.markdown)"));
+        dialog.setAcceptMode(QFileDialog::AcceptSave);
+        dialog.setDefaultSuffix("md");
+        if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+        {
+            return false;
+        }
+        return saveMarkdownFile(markdownEditor, dialog.selectedFiles().first());
     }
 
     if (defaultName.startsWith("untitled "))
@@ -36852,7 +41704,7 @@ void CompilerIDE::showOpenSourceNotice()
     html += "<div class='logo'><img src='data:image/png;base64," + logoBase64 + "' alt='CompilerIDE Logo'></div>";
     html += "<div class='title-section'><div class='title'>开源许可声明</div><div class='subtitle'>Compiler IDE 使用以下开源组件。发布或二次分发时，请遵守对应许可证条款。</div></div>";
     html += "<div class='badge'>Compiler IDE " + IDE_VERSION + "</div></div>";
-    html += "<div class='content'><div class='section-header'><div><div class='section-title'>第三方组件清单</div><div class='section-desc'>点击许可证或主页链接可查看详情，确保合规使用。</div></div><div class='component-count'>8 个组件</div></div>";
+    html += "<div class='content'><div class='section-header'><div><div class='section-title'>第三方组件清单</div><div class='section-desc'>点击许可证或主页链接可查看详情，确保合规使用。</div></div><div class='component-count'>11 个组件</div></div>";
     html += "<div class='table-wrapper'><table><thead><tr><th>组件名称</th><th>使用协议</th><th>项目地址</th></thead><tbody>";
     html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) The Qt Company Ltd.'>Qt</span></td><td><a href='https://www.gnu.org/licenses/lgpl-3.0.html'>LGPL v3 / GPL</a></td><td><a href='https://www.qt.io/'>qt.io</a></td></tr>";
     html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) Phosphor Icons Contributors.'>Phosphor Icons</span></td><td><a href='https://opensource.org/licenses/MIT'>MIT License</a></td><td><a href='https://phosphoricons.com/'>phosphoricons.com</a></td></tr>";
@@ -36860,8 +41712,11 @@ void CompilerIDE::showOpenSourceNotice()
     html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) Sindre Sorhus &lt;sindresorhus@gmail.com&gt;'>github-markdown-css</span></td><td><a href='https://opensource.org/licenses/MIT'>MIT License</a></td><td><a href='https://github.com/sindresorhus/github-markdown-css'>github.com/sindresorhus/github-markdown-css</a></td></tr>";
     html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) 2006, Ivan Sagalaev.'>highlight.js</span></td><td><a href='https://opensource.org/licenses/BSD-3-Clause'>BSD 3-Clause</a></td><td><a href='https://highlightjs.org/'>highlightjs.org</a></td></tr>";
     html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) 2012-2025 The MathJax Consortium'>MathJax</span></td><td><a href='https://www.apache.org/licenses/LICENSE-2.0'>Apache 2.0</a></td><td><a href='https://www.mathjax.org/'>mathjax.org</a></td></tr>";
+    html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) 2013-2020 Khan Academy and other contributors'>KaTeX</span></td><td><a href='https://github.com/KaTeX/KaTeX/blob/main/LICENSE'>MIT License</a></td><td><a href='https://katex.org/'>katex.org</a></td></tr>";
     html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) 2011-2018, Christopher Jeffrey'>marked</span></td><td><a href='https://opensource.org/licenses/MIT'>MIT License</a></td><td><a href='https://marked.js.org/'>marked.js.org</a></td></tr>";
+    html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) Cure53 and other contributors'>DOMPurify</span></td><td><a href='https://github.com/cure53/DOMPurify/blob/main/LICENSE'>Apache 2.0</a> / <a href='https://github.com/cure53/DOMPurify/blob/main/LICENSE-MPL'>MPL 2.0</a></td><td><a href='https://github.com/cure53/DOMPurify'>github.com/cure53/DOMPurify</a></td></tr>";
     html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) 2017+ Dom Christie'>turndown</span></td><td><a href='https://opensource.org/licenses/MIT'>MIT License</a></td><td><a href='https://github.com/domchristie/turndown'>github.com/domchristie/turndown</a></td></tr>";
+    html += "<tr><td class='copyright-cell'><span class='copyright-text' data-copyright='Copyright (c) 2026 calvinhxx'>Fluent-Qt</span></td><td><a href='https://github.com/calvinhxx/Fluent-Qt/blob/main/LICENSE'>MIT License</a></td><td><a href='https://github.com/calvinhxx/Fluent-Qt'>github.com/calvinhxx/Fluent-Qt</a></td></tr>";
     html += "</tbody></table></div></div></div>";
     html += "<script>";
     html += "var tooltip = null, tooltipTimeout = null;";
@@ -36970,8 +41825,11 @@ void CompilerIDE::documentWasModified()
                 }
             }
         }
-        setWindowModified(mdEditor->isModified());
-        updateStatusBar();
+        if (tabWidget->currentWidget() == mdEditor)
+        {
+            setWindowModified(mdEditor->isModified());
+            updateStatusBar();
+        }
         return;
     }
 
@@ -37231,7 +42089,7 @@ void CompilerIDE::compile()
     {
         QString errorMsg = tr("编译器路径不存在: %1").arg(compilerPath);
         resetOutputFormat();
-        outputEdit->appendPlainText(errorMsg);
+        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
         updateErrorTable(accumulatedErrors, accumulatedWarnings);
         return;
@@ -37252,13 +42110,13 @@ void CompilerIDE::compile()
     {
         QString errorMsg = tr("编译器不可用或路径错误: %1").arg(compilerPath);
         resetOutputFormat();
-        outputEdit->appendPlainText(errorMsg);
+        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
 
-        outputEdit->appendPlainText(tr("建议:"));
-        outputEdit->appendPlainText(tr("1. 检查编译器路径是否正确"));
-        outputEdit->appendPlainText(tr("2. 确保编译器已正确安装"));
-        outputEdit->appendPlainText(tr("3. 对于MinGW，确保bin目录包含g++.exe、gcc.exe和必要的链接器"));
+        appendIDEOutputLine(outputEdit, tr("建议:"));
+        appendIDEOutputLine(outputEdit, tr("1. 检查编译器路径是否正确"));
+        appendIDEOutputLine(outputEdit, tr("2. 确保编译器已正确安装"));
+        appendIDEOutputLine(outputEdit, tr("3. 对于MinGW，确保bin目录包含g++.exe、gcc.exe和必要的链接器"));
 
         updateErrorTable(accumulatedErrors, accumulatedWarnings);
         return;
@@ -37301,7 +42159,7 @@ void CompilerIDE::compile()
     if (compilerType != "msvc" && containsNonAscii(curFile))
     {
         resetOutputFormat();
-        outputEdit->appendPlainText(tr("检测到路径包含中文字符，使用临时目录编译..."));
+        appendIDEOutputLine(outputEdit, tr("检测到路径包含中文字符，使用临时目录编译..."));
 
         originalOutputExe = QFileInfo(curFile).absoluteDir().filePath(
             QFileInfo(curFile).baseName() + ".exe");
@@ -37329,7 +42187,7 @@ void CompilerIDE::compile()
         if (!QFile::copy(curFile, tempSourceFile))
         {
             resetOutputFormat();
-            outputEdit->appendPlainText(tr("无法复制源文件到临时目录"));
+            appendIDEOutputLine(outputEdit, tr("无法复制源文件到临时目录"));
             return;
         }
 
@@ -37337,7 +42195,7 @@ void CompilerIDE::compile()
         actualOutputDir = tempDir;
         usingTempDir = true;
 
-        outputEdit->appendPlainText(tr("临时源文件: %1").arg(tempSourceFile));
+        appendIDEOutputLine(outputEdit, tr("临时源文件: %1").arg(tempSourceFile));
     }
 
     QString outputExe = QDir(actualOutputDir).filePath(QFileInfo(actualSourceFile).baseName());
@@ -37383,8 +42241,8 @@ void CompilerIDE::compile()
         else
         {
             resetOutputFormat();
-            outputEdit->appendPlainText(tr("警告：无法写入输出文件，可能正在被占用"));
-            outputEdit->appendPlainText(tr("尝试继续编译..."));
+            appendIDEOutputLine(outputEdit, tr("警告：无法写入输出文件，可能正在被占用"));
+            appendIDEOutputLine(outputEdit, tr("尝试继续编译..."));
         }
     }
 
@@ -37402,7 +42260,6 @@ QString fileEncoding = detectFileEncoding(curFile);
     cursor.movePosition(QTextCursor::Start);
 
     appendDefaultText(tr("编译文件: %1").arg(lastCompiledFile));
-    outputEdit->appendPlainText("");
 
     QStringList args;
     QString actualCompilerPath = compilerPath;
@@ -37490,13 +42347,13 @@ QString fileEncoding = detectFileEncoding(curFile);
             {
                 actualCompilerPath = bundledTDMGCC;
                 compilerName = "内置 TDM-GCC";
-                outputEdit->appendPlainText(tr("  使用内置 TDM-GCC 编译器"));
-                outputEdit->appendPlainText(tr("  路径: %1").arg(bundledTDMGCC));
+                appendIDEOutputLine(outputEdit, tr("  使用内置 TDM-GCC 编译器"));
+                appendIDEOutputLine(outputEdit, tr("  路径: %1").arg(bundledTDMGCC));
             }
             else
             {
-                outputEdit->appendPlainText(tr("  使用配置的编译器"));
-                outputEdit->appendPlainText(tr("  路径: %1").arg(compilerPath));
+                appendIDEOutputLine(outputEdit, tr("  使用配置的编译器"));
+                appendIDEOutputLine(outputEdit, tr("  路径: %1").arg(compilerPath));
             }
 
             QFileInfo compilerInfo(actualCompilerPath);
@@ -37508,10 +42365,9 @@ QString fileEncoding = detectFileEncoding(curFile);
             QString mingwInclude = baseDir.absolutePath() + "/x86_64-w64-mingw32/include";
             QString easyxLib = mingwLib + "/libgraphics.a";
 
-            outputEdit->appendPlainText(tr("  EasyX 图形模式"));
-            outputEdit->appendPlainText(tr("  库路径: %1").arg(mingwLib));
-            outputEdit->appendPlainText(tr("  头文件路径: %1").arg(mingwInclude));
-            outputEdit->appendPlainText("");
+            appendIDEOutputLine(outputEdit, tr("  EasyX 图形模式"));
+            appendIDEOutputLine(outputEdit, tr("  库路径: %1").arg(mingwLib));
+            appendIDEOutputLine(outputEdit, tr("  头文件路径: %1").arg(mingwInclude));
 
             if (!QFile::exists(easyxLib))
             {
@@ -37525,7 +42381,7 @@ QString fileEncoding = detectFileEncoding(curFile);
                                               "请确保 %1 编译器包含 EasyX 库")
                                                .arg(compilerName);
                         resetOutputFormat();
-                        outputEdit->appendPlainText(errorMsg);
+                        appendIDEOutputLine(outputEdit, errorMsg, errorFormat);
                         accumulatedErrors.append(QString("0|0|%1").arg(errorMsg));
                         updateErrorTable(accumulatedErrors, accumulatedWarnings);
                         return;
@@ -37533,8 +42389,7 @@ QString fileEncoding = detectFileEncoding(curFile);
                 }
             }
 
-            outputEdit->appendPlainText(tr("找到 EasyX 库: %1").arg(QFileInfo(easyxLib).fileName()));
-            outputEdit->appendPlainText("");
+            appendIDEOutputLine(outputEdit, tr("找到 EasyX 库: %1").arg(QFileInfo(easyxLib).fileName()));
 
             args << "-L" + QDir::toNativeSeparators(mingwLib);
             args << "-I" + QDir::toNativeSeparators(mingwInclude);
@@ -37591,7 +42446,6 @@ if (compileProcess)
     QString commandLine = actualCompilerPath + " " + args.join(" ");
 
     appendDefaultText(tr("编译命令: %1").arg(commandLine));
-    outputEdit->appendPlainText("");
 
     appendDefaultText(tr("正在编译..."));
 
@@ -37669,7 +42523,6 @@ void CompilerIDE::runExecutable(const QString &programPath, bool isAfterCompile)
 
     if (isAfterCompile)
     {
-        outputEdit->appendPlainText("");
     }
     appendDefaultText(tr("正在启动程序: %1").arg(absoluteProgramPath));
 
@@ -37721,7 +42574,6 @@ void CompilerIDE::runExecutable(const QString &programPath, bool isAfterCompile)
         registerManagedRunTask(childId, absoluteProgramPath,
                                QString("CompilerIDE - %1").arg(QFileInfo(absoluteProgramPath).fileName()), false);
     }
-    outputEdit->appendPlainText("");
     appendColoredText(tr("程序已在控制台窗口中启动"), successFormat);
 }
 
@@ -37743,7 +42595,7 @@ void CompilerIDE::run()
         qDebug() << "错误: curFile 为空";
         if (outputEdit)
         {
-            outputEdit->appendPlainText(tr("错误：没有打开的文件"));
+            appendIDEOutputLine(outputEdit, tr("错误：没有打开的文件"), errorFormat);
         }
         return;
     }
@@ -37893,22 +42745,22 @@ void CompilerIDE::compilerFinished(int exitCode, QProcess::ExitStatus exitStatus
             {
                 qDebug() << "文件不存在！";
                 resetOutputFormat();
-                outputEdit->appendPlainText(tr("错误：编译成功但找不到可执行文件"));
-                outputEdit->appendPlainText(tr("预期路径: %1").arg(fullProgramPath));
+                appendIDEOutputLine(outputEdit, tr("错误：编译成功但找不到可执行文件"), errorFormat);
+                appendIDEOutputLine(outputEdit, tr("预期路径: %1").arg(fullProgramPath));
 
                 QDir dir(actualOutputDir);
                 QStringList files = dir.entryList(QDir::Files);
-                outputEdit->appendPlainText(tr("临时目录文件列表:"));
+                appendIDEOutputLine(outputEdit, tr("临时目录文件列表:"));
                 if (files.isEmpty())
                 {
-                    outputEdit->appendPlainText(tr("  (目录为空)"));
+                    appendIDEOutputLine(outputEdit, tr("  (目录为空)"));
                 }
                 else
                 {
                     for (const QString &file : files)
                     {
                         QFileInfo info(dir.absoluteFilePath(file));
-                        outputEdit->appendPlainText(QString("  - %1 (%2 字节)")
+                        appendIDEOutputLine(outputEdit, QString("  - %1 (%2 字节)")
                                                         .arg(file)
                                                         .arg(info.size()));
                     }
@@ -37942,7 +42794,6 @@ void CompilerIDE::compilerFinished(int exitCode, QProcess::ExitStatus exitStatus
 
         qDebug() << "编译成功，程序路径:" << fullProgramPath;
 
-        outputEdit->appendPlainText("");
         appendColoredText(tr("编译成功！"), successFormat);
 
         cursor = outputEdit->textCursor();
@@ -38013,7 +42864,7 @@ void CompilerIDE::compilerFinished(int exitCode, QProcess::ExitStatus exitStatus
             pendingDebugAfterCompile = false;
 
             resetOutputFormat();
-            outputEdit->appendPlainText(tr("准备启动调试器..."));
+            appendIDEOutputLine(outputEdit, tr("准备启动调试器..."));
             statusBar()->showMessage(tr("启动调试器..."));
 
             QString sourceFile = lastCompiledFile;
@@ -38036,7 +42887,7 @@ void CompilerIDE::compilerFinished(int exitCode, QProcess::ExitStatus exitStatus
                                        for (int line : editorBreakpoints)
                                        {
                                            debugger->setBreakpoint(sourceFile, line);
-                                           outputEdit->appendPlainText(tr("设置断点: 第 %1 行").arg(line));
+                                           appendIDEOutputLine(outputEdit, tr("设置断点: 第 %1 行").arg(line));
                                        }
                                    }
 
@@ -38063,7 +42914,6 @@ void CompilerIDE::compilerFinished(int exitCode, QProcess::ExitStatus exitStatus
     }
     else
     {
-        outputEdit->appendPlainText("");
         appendColoredText(tr("编译失败！"), errorFormat);
 
         cursor = outputEdit->textCursor();
@@ -38904,12 +43754,12 @@ void CompilerIDE::parseCompilerOutput(const QString &output)
 void CompilerIDE::runProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     Q_UNUSED(exitStatus)
-    outputEdit->appendPlainText("\n");
-    outputEdit->appendPlainText(tr("'%1' (进程 %2) 已退出，代码为 %3 .")
+    appendIDEOutputLine(outputEdit, "\n");
+    appendIDEOutputLine(outputEdit, tr("'%1' (进程 %2) 已退出，代码为 %3 .")
                                     .arg(runProcess->program())
                                     .arg(runProcess->processId())
                                     .arg(exitCode));
-    outputEdit->appendPlainText(tr("按任意键关闭此窗口. . ."));
+    appendIDEOutputLine(outputEdit, tr("按任意键关闭此窗口. . ."));
 }
 
 void CompilerIDE::readRunOutput()
@@ -38918,11 +43768,11 @@ void CompilerIDE::readRunOutput()
     QString error = QString::fromLocal8Bit(runProcess->readAllStandardError());
     if (!output.isEmpty())
     {
-        outputEdit->appendPlainText(output);
+        appendIDEOutputLine(outputEdit, output);
     }
     if (!error.isEmpty())
     {
-        outputEdit->appendPlainText(error);
+        appendIDEOutputLine(outputEdit, error);
     }
 }
 
@@ -39011,7 +43861,8 @@ void CompilerIDE::updateStatusBar()
         QString filePath = m_markdownFilePaths.value(mdEditor);
         if (filePath.isEmpty())
         {
-            statusBar()->showMessage(tr("无标题 Markdown - 已修改"));
+            statusBar()->showMessage(tr("无标题 Markdown - %1")
+                                         .arg(mdEditor->isModified() ? tr("已修改") : tr("未修改")));
         }
         else
         {
@@ -39165,7 +44016,7 @@ void CompilerIDE::applySettings(const QString &compilerPath,
         editor->setIndentSize(indentSize);
         editor->setLineNumbersEnabled(lineNumbers);
         editor->setCodeBeautifyEnabled(codeBeautify);
-        editor->setCompetitionMode(!codeCompletion);
+        applyEditorCompetitionSettings(editor);
         editor->setThemeMode(themeMode);
     }
 
@@ -39234,6 +44085,10 @@ void CompilerIDE::onFileSelected(const QString &filePath)
 
 void CompilerIDE::closeTab(int index)
 {
+    if (index < 0 || index >= tabWidget->count())
+    {
+        return;
+    }
     const QString closedFilePath = tabWidget->tabToolTip(index);
     QWidget *widget = tabWidget->widget(index);
     MarkdownEditor *mdEditor = qobject_cast<MarkdownEditor *>(widget);
@@ -39242,31 +44097,20 @@ void CompilerIDE::closeTab(int index)
         if (mdEditor->isModified())
         {
             tabWidget->setCurrentIndex(index);
-            QMessageBox::StandardButton ret = QMessageBox::warning(
-                this, tr("Compiler IDE"),
-                tr("Markdown 文档已被修改。\n是否要保存更改？"),
-                QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+            QMessageBox::StandardButton ret = confirmMarkdownSave(
+                this, tr("Markdown 文档已被修改。\n是否要保存更改？"));
 
             if (ret == QMessageBox::Save)
             {
                 QString filePath = m_markdownFilePaths.value(mdEditor);
                 if (filePath.isEmpty())
                 {
-                    QString defaultName = tabWidget->tabText(index);
-                    if (defaultName.endsWith("*"))
-                    {
-                        defaultName.chop(1);
-                    }
-                    filePath = QFileDialog::getSaveFileName(this,
-                                                            tr("另存为"),
-                                                            QDir::homePath() + "/" + defaultName,
-                                                            tr("Markdown 文件 (*.md *.markdown)"));
-                    if (filePath.isEmpty())
+                    if (!saveAs())
                     {
                         return;
                     }
                 }
-                if (!saveMarkdownFile(mdEditor, filePath))
+                else if (!saveMarkdownFile(mdEditor, filePath))
                 {
                     return;
                 }
@@ -39278,6 +44122,10 @@ void CompilerIDE::closeTab(int index)
         }
 
         m_markdownFilePaths.remove(mdEditor);
+        if (m_currentMarkdownEditor == mdEditor)
+        {
+            m_currentMarkdownEditor = nullptr;
+        }
         tabWidget->removeTab(index);
         mdEditor->deleteLater();
 
@@ -39449,8 +44297,24 @@ void CompilerIDE::closeTab(int index)
 
 void CompilerIDE::currentTabChanged(int index)
 {
+    QWidget *widget = index >= 0 ? tabWidget->widget(index) : nullptr;
+    const bool canSave = qobject_cast<CodeEditor *>(widget) || qobject_cast<MarkdownEditor *>(widget);
+    if (saveAct)
+    {
+        saveAct->setEnabled(canSave);
+    }
+    if (saveAsAct)
+    {
+        saveAsAct->setEnabled(canSave);
+    }
+    if (!canSave)
+    {
+        curFile.clear();
+    }
+
     if (index < 0)
     {
+        m_currentMarkdownEditor = nullptr;
         setCurrentFile("");
         return;
     }
@@ -39461,6 +44325,13 @@ void CompilerIDE::currentTabChanged(int index)
         QString filePath = m_markdownFilePaths.value(mdEditor);
         curFile = filePath;
         m_currentMarkdownEditor = mdEditor;
+        QString displayName = tabWidget->tabText(index);
+        if (displayName.endsWith('*'))
+        {
+            displayName.chop(1);
+        }
+        setWindowFilePath(filePath.isEmpty() ? displayName : filePath);
+        setWindowModified(mdEditor->isModified());
         updateStatusBar();
         return;
     }
@@ -39473,14 +44344,7 @@ void CompilerIDE::currentTabChanged(int index)
         editor->setCompleter(codeCompleter);
         editor->clearErrorWarningLines();
 
-        if (competitionMode && comp_disableCodeCompletion)
-        {
-            editor->setCompletionEnabled(false);
-        }
-        else
-        {
-            editor->setCompletionEnabled(true);
-        }
+        applyEditorCompetitionSettings(editor);
 
         QString fullFilePath = tabWidget->tabToolTip(index);
 
@@ -39534,6 +44398,7 @@ int CompilerIDE::findEditor(const QString &fileName) const
 void CompilerIDE::find()
 {
     updateFindDialog();
+    applySnippetThemeOverrides(findDialog, themeMode);
     findDialog->show();
     findDialog->raise();
     findEdit->setFocus();
@@ -39543,6 +44408,7 @@ void CompilerIDE::find()
 void CompilerIDE::replace()
 {
     updateFindDialog();
+    applySnippetThemeOverrides(findDialog, themeMode);
     findDialog->show();
     findDialog->raise();
     findEdit->setFocus();
@@ -39566,9 +44432,44 @@ void CompilerIDE::gotoLine()
     {
         return;
     }
-    bool ok;
-    int line = QInputDialog::getInt(this, tr("转到行"), tr("行号:"),
-                                    1, 1, editor->document()->blockCount(), 1, &ok);
+    fluent::dialogs_flyouts::Dialog dialog(this);
+    dialog.setWindowTitle(tr("转到行"));
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(24, 24, 24, 24);
+    const int maximum = editor->document()->blockCount();
+    auto *label = new fluent::textfields::Label(tr("行号（1 - %1）:").arg(maximum), &dialog);
+    auto *input = new fluent::textfields::LineEdit(&dialog);
+    input->setValidator(new QIntValidator(1, maximum, input));
+    input->setText(QStringLiteral("1"));
+    auto *buttons = new QHBoxLayout;
+    auto *accept = new fluent::basicinput::Button(tr("确定"), &dialog);
+    auto *cancel = new fluent::basicinput::Button(tr("取消"), &dialog);
+    accept->setFluentStyle(fluent::basicinput::Button::Accent);
+    buttons->addStretch();
+    buttons->addWidget(accept);
+    buttons->addWidget(cancel);
+    layout->addWidget(label);
+    layout->addWidget(input);
+    layout->addLayout(buttons);
+    connect(input, &QLineEdit::textChanged, &dialog, [input, accept]()
+    {
+        accept->setEnabled(input->hasAcceptableInput());
+    });
+    connect(accept, &fluent::basicinput::Button::clicked, &dialog, &QDialog::accept);
+    connect(cancel, &fluent::basicinput::Button::clicked, &dialog, &QDialog::reject);
+    connect(input, &QLineEdit::returnPressed, &dialog, [&dialog, input]()
+    {
+        if (input->hasAcceptableInput())
+        {
+            dialog.accept();
+        }
+    });
+    applySnippetThemeOverrides(&dialog, themeMode);
+    dialog.resize(360, 160);
+    input->selectAll();
+    input->setFocus();
+    const bool ok = dialog.exec() == QDialog::Accepted;
+    const int line = input->text().toInt();
     if (ok)
     {
         QTextBlock block = editor->document()->findBlockByLineNumber(line - 1);
@@ -40389,7 +45290,7 @@ void CompilerIDE::initLSP()
 
                            if (!isCompilerValid(compilerPath))
                            {
-                               outputEdit->appendPlainText(
+                               appendIDEOutputLine(outputEdit,
                                    tr("语法检查已禁用：编译器路径无效 (%1)").arg(compilerPath));
                                m_lspAvailable = false;
                                return;
@@ -40400,7 +45301,7 @@ void CompilerIDE::initLSP()
 
                            if (!QFile::exists(clangdPath))
                            {
-                               outputEdit->appendPlainText(
+                               appendIDEOutputLine(outputEdit,
                                    tr("语法检查已禁用：未找到 clangd.exe (期望路径: %1)").arg(clangdPath));
                                m_lspAvailable = false;
                                return;
@@ -40410,7 +45311,7 @@ void CompilerIDE::initLSP()
 
                            if (!m_lspClient->startServer(clangdPath, QString()))
                            {
-                               outputEdit->appendPlainText(tr("警告：无法启动 clangd，实时语法检查不可用"));
+                               appendIDEOutputLine(outputEdit, tr("警告：无法启动 clangd，实时语法检查不可用"));
                                delete m_lspClient;
                                m_lspClient = nullptr;
                                m_lspAvailable = false;
@@ -40565,10 +45466,10 @@ QTextBlock endBlock = editor->document()->findBlockByLineNumber(d.endLine);
 
                            connect(m_lspClient, &LSPClient::serverError, this, [this](const QString &err)
                                    {
-                                       outputEdit->appendPlainText(tr("LSP 错误: %1").arg(err));
+                                       appendIDEOutputLine(outputEdit, tr("LSP 错误: %1").arg(err));
                                    });
 
-                           outputEdit->appendPlainText(tr("实时语法检查已启用 (clangd: %1)").arg(clangdPath));
+                           appendIDEOutputLine(outputEdit, tr("实时语法检查已启用 (clangd: %1)").arg(clangdPath));
 
                            QTimer::singleShot(1200, this, [this]()
                                               {
@@ -40861,7 +45762,7 @@ void UpdateManager::setupAutoUpdate()
     QString installerPath = downloadedFilePath;
     if (!QFile::exists(installerPath))
     {
-        QMessageBox::critical(nullptr, tr("更新错误"),
+        IDEUpdateMessageBox::critical(nullptr, tr("更新错误"),
                               tr("安装程序文件不存在: %1").arg(installerPath));
         return;
     }
@@ -40881,45 +45782,31 @@ void UpdateManager::setupAutoUpdate()
 
     if (!mainWin)
     {
-        QMessageBox::critical(nullptr, tr("更新错误"), tr("未找到 IDE 主窗口，无法继续安装更新。"));
+        IDEUpdateMessageBox::critical(nullptr, tr("更新错误"), tr("未找到 IDE 主窗口，无法继续安装更新。"));
         return;
     }
 
     const QString powerShellPath = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
     if (powerShellPath.isEmpty())
     {
-        QMessageBox::critical(mainWin, tr("更新错误"), tr("无法找到 Windows PowerShell，无法在 IDE 退出后启动安装程序。"));
+        IDEUpdateMessageBox::critical(mainWin, tr("更新错误"), tr("无法找到 Windows PowerShell，无法在 IDE 退出后启动安装程序。"));
         return;
     }
 
     while (!mainWin->maybeSaveAll())
     {
-        QMessageBox retryPrompt(mainWin);
-        retryPrompt.setWindowTitle(tr("安装更新"));
-        retryPrompt.setIcon(QMessageBox::Warning);
-        retryPrompt.setText(tr("文件保存未完成，安装尚未开始。"));
-        retryPrompt.setInformativeText(tr("安装包已下载并通过校验，您可以重新处理未保存的文件后继续安装，或者暂不安装。\n\n已下载的安装包：%1").arg(installerPath));
-        retryPrompt.setStandardButtons(QMessageBox::Retry | QMessageBox::Cancel);
-        retryPrompt.setDefaultButton(QMessageBox::Retry);
-        retryPrompt.button(QMessageBox::Retry)->setText(tr("重新处理文件"));
-        retryPrompt.button(QMessageBox::Cancel)->setText(tr("暂不安装"));
-
-        if (retryPrompt.exec() != QMessageBox::Retry)
+        if (IDEUpdateMessageBox::prompt(mainWin, tr("安装更新"), tr("文件保存未完成，安装尚未开始。"),
+                                        QMessageBox::Warning,
+                                        tr("安装包已下载并通过校验，您可以重新处理未保存的文件后继续安装，或者暂不安装。\n\n已下载的安装包：%1").arg(installerPath),
+                                        QMessageBox::Retry, tr("重新处理文件"), QMessageBox::Cancel, tr("暂不安装")) != QMessageBox::Retry)
         {
             return;
         }
     }
 
-    QMessageBox confirmation(mainWin);
-    confirmation.setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint);
-    confirmation.setWindowTitle(tr("安装更新"));
-    confirmation.setIcon(QMessageBox::Information);
-    confirmation.setText(tr("安装包已下载完成，即将进行安装，届时将关闭IDE。"));
-    confirmation.setStandardButtons(QMessageBox::Ok);
-    confirmation.setDefaultButton(QMessageBox::Ok);
-    confirmation.button(QMessageBox::Ok)->setText(tr("确定"));
-
-    if (confirmation.exec() != QMessageBox::Ok)
+    if (IDEUpdateMessageBox::prompt(mainWin, tr("安装更新"), tr("安装包已下载完成，即将进行安装，届时将关闭IDE。"),
+                                    QMessageBox::Information, QString(), QMessageBox::Ok, tr("确定"),
+                                    QMessageBox::NoButton, QString(), true) != QMessageBox::Ok)
     {
         return;
     }
@@ -40954,7 +45841,7 @@ void UpdateManager::setupAutoUpdate()
     if (!QProcess::startDetached(powerShellPath, launchArguments, QFileInfo(installerPath).absolutePath()))
     {
         mainWin->show();
-        QMessageBox::critical(mainWin, tr("更新错误"), tr("无法启动安装程序的等待进程，更新安装已取消。"));
+        IDEUpdateMessageBox::critical(mainWin, tr("更新错误"), tr("无法启动安装程序的等待进程，更新安装已取消。"));
         return;
     }
 
@@ -40964,13 +45851,7 @@ void UpdateManager::setupAutoUpdate()
 LuoguFetcherWidget::LuoguFetcherWidget(CompilerIDE *ide, QWidget *parent)
     : QWidget(parent), m_isLoading(false), m_currentPage(nullptr), mainWindow(ide)
 {
-    setStyleSheet(
-        "QWidget { background-color: white; color: black; }"
-        "QLineEdit { border: 1px solid #ccc; padding: 4px; border-radius: 3px; }"
-        "QPushButton { background-color: #3498db; color: white; border: none; padding: 6px 12px; border-radius: 3px; }"
-        "QPushButton:hover { background-color: #2980b9; }"
-        "QPushButton:pressed { background-color: #1c6a9c; }"
-        "QPushButton:disabled { background-color: #bdc3c7; }");
+    setObjectName(QStringLiteral("LuoguFetcherRoot"));
 
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(5, 5, 5, 5);
@@ -40980,6 +45861,10 @@ LuoguFetcherWidget::LuoguFetcherWidget(CompilerIDE *ide, QWidget *parent)
     idEdit->setPlaceholderText(tr("输入题目ID,例如 P1001"));
     fetchButton = new QPushButton(tr("爬取"), this);
     copyButton = new QPushButton(tr("复制 Markdown"), this);
+    idEdit->setObjectName(QStringLiteral("LuoguProblemId"));
+    idEdit->setCursor(Qt::IBeamCursor);
+    fetchButton->setObjectName(QStringLiteral("LuoguFetchButton"));
+    copyButton->setObjectName(QStringLiteral("LuoguCopyButton"));
     copyButton->setEnabled(false);
     inputLayout->addWidget(idEdit);
     inputLayout->addWidget(fetchButton);
@@ -40988,8 +45873,15 @@ LuoguFetcherWidget::LuoguFetcherWidget(CompilerIDE *ide, QWidget *parent)
 
     view = new QWebEngineView(this);
     mainLayout->addWidget(view);
+    connect(view, &QWebEngineView::loadFinished, this, [this](bool ok)
+    {
+        if (ok)
+        {
+            applyWebTheme();
+        }
+    });
 
-    view->setHtml(
+    setThemedHtml(
         "<!DOCTYPE html>"
         "<html>"
         "<head><meta charset='utf-8'><style>"
@@ -41003,8 +45895,161 @@ LuoguFetcherWidget::LuoguFetcherWidget(CompilerIDE *ide, QWidget *parent)
     connect(copyButton, &QPushButton::clicked, this, &LuoguFetcherWidget::onCopyClicked);
 }
 
+void LuoguFetcherWidget::setTheme(ThemeMode mode)
+{
+    m_themeMode = mode;
+    const bool dark = mode == ThemeMode::Dark;
+    const bool eyeCare = mode == ThemeMode::EyeCare;
+    const QString background = dark ? "#353535" : eyeCare ? "#FDF6E3" : "#F5F5F5";
+    const QString foreground = dark ? "#E5E7EB" : eyeCare ? "#3B3A32" : "#24292F";
+    const QString input = dark ? "#252526" : eyeCare ? "#FFF9EA" : "#FFFFFF";
+    const QString border = dark ? "#565656" : eyeCare ? "#C7B98E" : "#CCCCCC";
+    const QString accent = dark ? "#176BA5" : eyeCare ? "#527348" : "#247AB0";
+    const QString hover = dark ? "#237DBB" : eyeCare ? "#42633A" : "#2980B9";
+    const QString pressed = dark ? "#145785" : eyeCare ? "#36522F" : "#1C6A9C";
+    const QString disabled = dark ? "#454545" : eyeCare ? "#E5D9B7" : "#E1E5E8";
+    const QString disabledText = dark ? "#9D9D9D" : eyeCare ? "#746E5D" : "#707780";
+    setStyleSheet(QStringLiteral(
+        "QWidget#LuoguFetcherRoot { background-color: %1; color: %2; }"
+        "QLineEdit#LuoguProblemId { background-color: %3; color: %2; border: 1px solid %4; padding: 4px; border-radius: 3px; }"
+        "QLineEdit#LuoguProblemId:focus { border: 1px solid %5; }"
+        "QPushButton#LuoguFetchButton, QPushButton#LuoguCopyButton { background-color: %5; color: white; border: none; padding: 6px 12px; border-radius: 3px; }"
+        "QPushButton#LuoguFetchButton:hover, QPushButton#LuoguCopyButton:hover { background-color: %6; }"
+        "QPushButton#LuoguFetchButton:pressed, QPushButton#LuoguCopyButton:pressed { background-color: %7; }"
+        "QPushButton#LuoguFetchButton:disabled, QPushButton#LuoguCopyButton:disabled { background-color: %8; color: %9; }")
+        .arg(background, foreground, input, border, accent, hover, pressed, disabled, disabledText));
+    if (view)
+    {
+        const QColor pageBackground(dark ? "#1E1E1E" : eyeCare ? "#FDF6E3" : "#FFFFFF");
+        view->page()->setBackgroundColor(pageBackground);
+        applyWebTheme();
+    }
+}
+
+void LuoguFetcherWidget::applyWebTheme()
+{
+    const QString mode = m_themeMode == ThemeMode::Dark ? "dark" : m_themeMode == ThemeMode::EyeCare ? "eye" : "light";
+    view->page()->runJavaScript(QStringLiteral("document.documentElement.setAttribute('data-compiler-theme','%1');").arg(mode));
+}
+
+void LuoguFetcherWidget::setThemedHtml(QString html, const QUrl &baseUrl)
+{
+    const QString mode = m_themeMode == ThemeMode::Dark ? "dark" : m_themeMode == ThemeMode::EyeCare ? "eye" : "light";
+    const qsizetype root = html.indexOf(QStringLiteral("<html>"), 0, Qt::CaseInsensitive);
+    if (root >= 0)
+    {
+        html.replace(root, 6, QStringLiteral("<html data-compiler-theme=\"%1\">").arg(mode));
+    }
+    const QString css = QStringLiteral(R"CSS(<style id="compiler-luogu-theme">
+:root[data-compiler-theme="light"] {
+    --lu-scroll-track:#f6f8fa; --lu-scroll-thumb:#a5adb5; --lu-scroll-hover:#7d8791; --lu-scroll-active:#626c76;
+    color-scheme: light;
+    --lu-bg:#ffffff; --lu-text:#24292f; --lu-muted:#57606a; --lu-panel:#f6f8fa; --lu-border:#d0d7de; --lu-link:#0969da; --lu-error:#b42318;
+    --lu-key:#cf222e; --lu-string:#0a3069; --lu-number:#0550ae; --lu-title:#8250df; --lu-add:#116329; --lu-del:#82071e;
+}
+:root[data-compiler-theme="dark"] {
+    --lu-scroll-track:#292929; --lu-scroll-thumb:#777777; --lu-scroll-hover:#9a9a9a; --lu-scroll-active:#b0b0b0;
+    color-scheme: dark;
+    --lu-bg:#1e1e1e; --lu-text:#e6e6e6; --lu-muted:#adb5bd; --lu-panel:#292929; --lu-border:#484848; --lu-link:#79b8ff; --lu-error:#ff8585;
+    --lu-key:#ff7b72; --lu-string:#a5d6ff; --lu-number:#79c0ff; --lu-title:#d2a8ff; --lu-add:#85e89d; --lu-del:#ffa198;
+}
+:root[data-compiler-theme="eye"] {
+    --lu-scroll-track:#f3e8c8; --lu-scroll-thumb:#b9aa7d; --lu-scroll-hover:#9f9069; --lu-scroll-active:#82754f;
+    color-scheme: light;
+    --lu-bg:#fdf6e3; --lu-text:#3b3a32; --lu-muted:#6b6658; --lu-panel:#f3e8c8; --lu-border:#c7b98e; --lu-link:#486b36; --lu-error:#a23b32;
+    --lu-key:#963d34; --lu-string:#526b35; --lu-number:#245d81; --lu-title:#75518e; --lu-add:#416b37; --lu-del:#a23b32;
+}
+html[data-compiler-theme], html[data-compiler-theme] body, html[data-compiler-theme] .markdown-body {
+    background-color:var(--lu-bg) !important; color:var(--lu-text) !important;
+}
+html[data-compiler-theme] .markdown-body {
+    --fgColor-default:var(--lu-text); --fgColor-muted:var(--lu-muted); --fgColor-accent:var(--lu-link);
+    --bgColor-default:var(--lu-bg); --bgColor-muted:var(--lu-panel); --bgColor-neutral-muted:var(--lu-panel);
+    --borderColor-default:var(--lu-border); --borderColor-muted:var(--lu-border);
+    --color-fg-default:var(--lu-text); --color-fg-muted:var(--lu-muted); --color-accent-fg:var(--lu-link);
+    --color-canvas-default:var(--lu-bg); --color-canvas-subtle:var(--lu-panel); --color-border-default:var(--lu-border); --color-border-muted:var(--lu-border);
+}
+html[data-compiler-theme] a { color:var(--lu-link) !important; }
+html[data-compiler-theme] .info, html[data-compiler-theme] .source-notice, html[data-compiler-theme] pre,
+html[data-compiler-theme] .markdown-body code, html[data-compiler-theme] .markdown-body tt,
+html[data-compiler-theme] .markdown-body kbd, html[data-compiler-theme] .hljs {
+    background-color:var(--lu-panel) !important; color:var(--lu-text) !important;
+}
+html[data-compiler-theme] .markdown-body pre code { background-color:transparent !important; }
+html[data-compiler-theme] .sample pre code.sample-code, html[data-compiler-theme] .sample pre code.sample-code * {
+    color:var(--lu-text) !important; background-color:var(--lu-panel) !important;
+}
+html[data-compiler-theme] .markdown-body table tr { background-color:var(--lu-bg) !important; }
+html[data-compiler-theme] .markdown-body table tr:nth-child(2n), html[data-compiler-theme] .markdown-body table th { background-color:var(--lu-panel) !important; }
+html[data-compiler-theme] .markdown-body h1, html[data-compiler-theme] .markdown-body h2, html[data-compiler-theme] .markdown-body table th,
+html[data-compiler-theme] .markdown-body table td, html[data-compiler-theme] .markdown-body table tr, html[data-compiler-theme] .markdown-body hr,
+html[data-compiler-theme] .markdown-body blockquote, html[data-compiler-theme] .markdown-body details, html[data-compiler-theme] .source-notice {
+    border-color:var(--lu-border);
+}
+html[data-compiler-theme] .markdown-body hr { background-color:var(--lu-border) !important; }
+html[data-compiler-theme] .markdown-body blockquote, html[data-compiler-theme] .markdown-body blockquote footer,
+html[data-compiler-theme] .source-notice-text { color:var(--lu-muted) !important; }
+html[data-compiler-theme] .source-notice-title { color:var(--lu-text) !important; }
+html[data-compiler-theme] .source-notice { border-left-color:var(--lu-link); }
+html[data-compiler-theme] .source-notice-dot { background-color:var(--lu-link); box-shadow:none; }
+html[data-compiler-theme] .loading-text { color:var(--lu-text) !important; }
+html[data-compiler-theme] .spinner { border-color:var(--lu-border); border-top-color:var(--lu-link); }
+html[data-compiler-theme] body > h2[style] { color:var(--lu-error) !important; }
+html[data-compiler-theme] .hljs-keyword, html[data-compiler-theme] .hljs-selector-tag, html[data-compiler-theme] .hljs-doctag { color:var(--lu-key) !important; }
+html[data-compiler-theme] .hljs-string, html[data-compiler-theme] .hljs-regexp { color:var(--lu-string) !important; }
+html[data-compiler-theme] .hljs-number, html[data-compiler-theme] .hljs-literal, html[data-compiler-theme] .hljs-built_in, html[data-compiler-theme] .hljs-attr, html[data-compiler-theme] .hljs-variable, html[data-compiler-theme] .hljs-symbol { color:var(--lu-number) !important; }
+html[data-compiler-theme] .hljs-title, html[data-compiler-theme] .hljs-type, html[data-compiler-theme] .hljs-section { color:var(--lu-title) !important; }
+html[data-compiler-theme] .hljs-comment, html[data-compiler-theme] .hljs-quote, html[data-compiler-theme] .hljs-meta { color:var(--lu-muted) !important; }
+html[data-compiler-theme] .hljs-addition { color:var(--lu-add) !important; background-color:transparent !important; }
+html[data-compiler-theme] .hljs-deletion { color:var(--lu-del) !important; background-color:transparent !important; }
+html[data-compiler-theme] .markdown-body mjx-container { color:inherit; }
+html[data-compiler-theme], html[data-compiler-theme] * {
+    scrollbar-color:auto !important;
+    scrollbar-width:auto !important;
+}
+html[data-compiler-theme]::-webkit-scrollbar, html[data-compiler-theme] *::-webkit-scrollbar {
+    width:12px; height:12px; background-color:var(--lu-scroll-track);
+}
+html[data-compiler-theme]::-webkit-scrollbar-track, html[data-compiler-theme] *::-webkit-scrollbar-track,
+html[data-compiler-theme]::-webkit-scrollbar-track-piece, html[data-compiler-theme] *::-webkit-scrollbar-track-piece,
+html[data-compiler-theme]::-webkit-scrollbar-corner, html[data-compiler-theme] *::-webkit-scrollbar-corner {
+    background-color:var(--lu-scroll-track);
+}
+html[data-compiler-theme]::-webkit-scrollbar-thumb, html[data-compiler-theme] *::-webkit-scrollbar-thumb {
+    background-color:var(--lu-scroll-thumb); border:2px solid var(--lu-scroll-track); border-radius:6px; min-width:24px; min-height:24px;
+}
+html[data-compiler-theme]::-webkit-scrollbar-thumb:hover, html[data-compiler-theme] *::-webkit-scrollbar-thumb:hover {
+    background-color:var(--lu-scroll-hover);
+}
+html[data-compiler-theme]::-webkit-scrollbar-thumb:active, html[data-compiler-theme] *::-webkit-scrollbar-thumb:active {
+    background-color:var(--lu-scroll-active);
+}
+html[data-compiler-theme]::-webkit-scrollbar-button, html[data-compiler-theme] *::-webkit-scrollbar-button {
+    display:none; width:0; height:0;
+}
+</style>)CSS");
+    const qsizetype head = html.indexOf(QStringLiteral("</head>"), 0, Qt::CaseInsensitive);
+    if (head >= 0)
+    {
+        html.insert(head, css);
+    }
+    else
+    {
+        const qsizetype body = html.indexOf(QStringLiteral("<body"), 0, Qt::CaseInsensitive);
+        if (body >= 0)
+        {
+            html.insert(body, QStringLiteral("<head><meta charset=\"utf-8\">") + css + QStringLiteral("</head>"));
+        }
+    }
+    view->setHtml(html, baseUrl);
+}
+
 void LuoguFetcherWidget::onFetchClicked()
 {
+    if (!isEnabled())
+    {
+        return;
+    }
     QString pid = idEdit->text().trimmed();
     if (pid.isEmpty())
     {
@@ -41017,6 +46062,10 @@ void LuoguFetcherWidget::onFetchClicked()
 
 void LuoguFetcherWidget::onCopyClicked()
 {
+    if (!isEnabled())
+    {
+        return;
+    }
     if (!currentMarkdown.isEmpty())
     {
         QClipboard *clipboard = QGuiApplication::clipboard();
@@ -41085,7 +46134,7 @@ void LuoguFetcherWidget::fetchProblem(const QUrl &url)
 </body>
 </html>
 )";
-    view->setHtml(loadingHtml);
+    setThemedHtml(loadingHtml);
     copyButton->setEnabled(false);
     m_isLoading = true;
 
@@ -41106,7 +46155,7 @@ void LuoguFetcherWidget::fetchProblem(const QUrl &url)
                     {
                         mainWindow->showFloatingMessage(tr("页面加载失败，请检查网络或题目ID"), 3000, true);
                     }
-                    view->setHtml(
+                    setThemedHtml(
                         "<html><body style='text-align:center;padding:50px;font-family:sans-serif;'>"
                         "<h2 style='color:red;'>加载失败</h2>"
                         "<p>请检查网络连接或题目ID是否正确。</p>"
@@ -41149,7 +46198,7 @@ void LuoguFetcherWidget::fetchProblem(const QUrl &url)
                                                                    {
                                                                        mainWindow->showFloatingMessage(tr("未找到题目数据，可能页面结构已变化"), 3000, true);
                                                                    }
-                                                                   view->setHtml(
+                                                                   setThemedHtml(
                                                                        "<html><body style='text-align:center;padding:50px;font-family:sans-serif;'>"
                                                                        "<h2 style='color:red;'>未找到数据</h2>"
                                                                        "<p>题目可能不存在或页面结构已更新。</p>"
@@ -41171,7 +46220,7 @@ void LuoguFetcherWidget::fetchProblem(const QUrl &url)
                                                                    {
                                                                        mainWindow->showFloatingMessage(tr("JSON解析失败: %1").arg(parseError.errorString()), 3000, true);
                                                                    }
-                                                                   view->setHtml(
+                                                                   setThemedHtml(
                                                                        "<html><body style='text-align:center;padding:50px;font-family:sans-serif;'>"
                                                                        "<h2 style='color:red;'>数据解析错误</h2>"
                                                                        "<p>返回的数据格式异常。</p>"
@@ -41259,7 +46308,7 @@ void LuoguFetcherWidget::fetchProblem(const QUrl &url)
                                                                                                background, description, inputFormat, outputFormat,
                                                                                                samples, hint);
 
-                                                               view->setHtml(html, QUrl("https://www.luogu.com.cn/"));
+                                                               setThemedHtml(html, QUrl("https://www.luogu.com.cn/"));
                                                                copyButton->setEnabled(true);
 
                                                                page->deleteLater();
@@ -41301,11 +46350,11 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
     QVBoxLayout *heroLayout = new QVBoxLayout(hero);
     heroLayout->setContentsMargins(16, 15, 16, 15);
     heroLayout->setSpacing(5);
-    QLabel *eyebrow = new QLabel(tr("INTERACTIVE JUDGE"), hero);
+    QLabel *eyebrow = new fluent::textfields::Label(tr("INTERACTIVE JUDGE"), hero);
     eyebrow->setObjectName(QStringLiteral("InteractiveJudgeEyebrow"));
-    QLabel *headline = new QLabel(tr("交互题检查"), hero);
+    QLabel *headline = new fluent::textfields::Label(tr("交互题检查"), hero);
     headline->setObjectName(QStringLiteral("InteractiveJudgeHeadline"));
-    QLabel *subtitle = new QLabel(tr("连接选手程序与交互器，实时检查双向通信"), hero);
+    QLabel *subtitle = new fluent::textfields::Label(tr("连接选手程序与交互器，实时检查双向通信"), hero);
     subtitle->setObjectName(QStringLiteral("InteractiveJudgeSubtitle"));
     subtitle->setWordWrap(true);
     heroLayout->addWidget(eyebrow);
@@ -41325,17 +46374,27 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
                                                       const QString &description,
                                                       const QString &filter) -> QLineEdit *
     {
-        QLabel *caption = new QLabel(label, filesGroup);
-        QLineEdit *edit = new QLineEdit(filesGroup);
+        QLabel *caption = new fluent::textfields::Label(label, filesGroup);
+        auto *edit = new fluent::textfields::LineEdit(filesGroup);
         edit->setPlaceholderText(description);
         edit->setClearButtonEnabled(true);
-        QPushButton *browse = new QPushButton(tr("浏览"), filesGroup);
+        connect(edit, &QLineEdit::textChanged, edit, [edit](const QString &text)
+                {
+                    if (!text.isEmpty())
+                    {
+                        QTimer::singleShot(0, edit, [edit]()
+                                           {
+                                               updateFluentSearchClearIcon(edit);
+                                           });
+                    }
+                });
+        auto *browse = new fluent::basicinput::Button(tr("浏览"), filesGroup);
         browse->setObjectName(QStringLiteral("InteractiveJudgeBrowse"));
-        browse->setFixedWidth(58);
+        browse->setMinimumWidth(68);
         filesLayout->addWidget(caption, row, 0);
         filesLayout->addWidget(edit, row, 1);
         filesLayout->addWidget(browse, row, 2);
-        connect(browse, &QPushButton::clicked, this, [this, edit, label, filter]()
+        connect(browse, &fluent::basicinput::Button::clicked, this, [this, edit, label, filter]()
                 {
                     selectPath(edit, label, filter);
                 });
@@ -41348,10 +46407,10 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
     m_inputPath = addPathRow(2, tr("测试输入"), tr(".in / .txt 文件，或测试目录"), tr("测试输入 (*.in *.txt);;所有文件 (*.*)"));
     m_answerPath = addPathRow(3, tr("答案文件"), tr("可选，testlib 需要时指定"), tr("答案文件 (*.ans *.out *.txt);;所有文件 (*.*)"));
 
-    QPushButton *selectDirectory = new QPushButton(tr("选择测试目录…"), filesGroup);
+    auto *selectDirectory = new fluent::basicinput::Button(tr("选择测试目录…"), filesGroup);
     selectDirectory->setObjectName(QStringLiteral("InteractiveJudgeSecondary"));
     filesLayout->addWidget(selectDirectory, 4, 1, 1, 2, Qt::AlignRight);
-    connect(selectDirectory, &QPushButton::clicked, this, [this]()
+    connect(selectDirectory, &fluent::basicinput::Button::clicked, this, [this]()
             {
                 const QString path = QFileDialog::getExistingDirectory(this, tr("选择包含 .in 或 .txt 的测试目录"),
                                                                        QFileInfo(m_inputPath->text().trimmed()).absolutePath());
@@ -41369,9 +46428,9 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
     optionsLayout->setVerticalSpacing(12);
     optionsLayout->setColumnStretch(1, 1);
 
-    QLabel *modeLabel = new QLabel(tr("交互模式"), optionsGroup);
+    QLabel *modeLabel = new fluent::textfields::Label(tr("交互模式"), optionsGroup);
     modeLabel->setObjectName(QStringLiteral("InteractiveJudgeOptionLabel"));
-    m_mode = new QComboBox(optionsGroup);
+    m_mode = new SnippetComboBox(optionsGroup);
     m_mode->addItem(tr("testlib 协议（文件参数）"));
     m_mode->addItem(tr("普通双向管道（自定义参数）"));
     m_mode->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -41379,15 +46438,15 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
     optionsLayout->addWidget(modeLabel, 0, 0);
     optionsLayout->addWidget(m_mode, 0, 1);
 
-    QLabel *argumentsLabel = new QLabel(tr("交互器参数"), optionsGroup);
+    QLabel *argumentsLabel = new fluent::textfields::Label(tr("交互器参数"), optionsGroup);
     argumentsLabel->setObjectName(QStringLiteral("InteractiveJudgeOptionLabel"));
-    m_arguments = new QLineEdit(optionsGroup);
+    m_arguments = new fluent::textfields::LineEdit(optionsGroup);
     m_arguments->setPlaceholderText(tr("{input} {output} {answer}（可选）"));
     m_arguments->setToolTip(tr("普通管道模式：支持 {input}、{output}、{answer} 占位符；参数中的路径请用双引号包围"));
     optionsLayout->addWidget(argumentsLabel, 1, 0);
     optionsLayout->addWidget(m_arguments, 1, 1);
 
-    QLabel *limitLabel = new QLabel(tr("单组时间限制 (ms)"), optionsGroup);
+    QLabel *limitLabel = new fluent::textfields::Label(tr("单组时间限制 (ms)"), optionsGroup);
     limitLabel->setObjectName(QStringLiteral("InteractiveJudgeOptionLabel"));
     QWidget *limitEditor = new QWidget(optionsGroup);
     limitEditor->setObjectName(QStringLiteral("InteractiveJudgeTimeLimitEditor"));
@@ -41449,19 +46508,22 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
 
     QHBoxLayout *actionsLayout = new QHBoxLayout;
     actionsLayout->setSpacing(9);
-    m_startButton = new QPushButton(tr("开始检查"), page);
+    m_startButton = new fluent::basicinput::Button(tr("开始检查"), page);
     m_startButton->setObjectName(QStringLiteral("InteractiveJudgePrimary"));
+    m_startButton->setFluentStyle(fluent::basicinput::Button::Accent);
+    m_startButton->setFluentLayout(fluent::basicinput::Button::IconBefore);
     m_startButton->setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
     m_startButton->setIconSize(QSize(16, 16));
     m_startButton->setMinimumSize(132, 36);
     m_startButton->setCursor(Qt::PointingHandCursor);
-    m_stopButton = new QPushButton(tr("停止"), page);
+    m_stopButton = new fluent::basicinput::Button(tr("停止"), page);
     m_stopButton->setObjectName(QStringLiteral("InteractiveJudgeSecondary"));
+    m_stopButton->setFluentLayout(fluent::basicinput::Button::IconBefore);
     m_stopButton->setIcon(style()->standardIcon(QStyle::SP_MediaStop));
     m_stopButton->setIconSize(QSize(16, 16));
     m_stopButton->setMinimumSize(90, 36);
     m_stopButton->setCursor(Qt::PointingHandCursor);
-    m_clearButton = new QPushButton(tr("清空日志"), page);
+    m_clearButton = new fluent::basicinput::Button(tr("清空日志"), page);
     m_clearButton->setObjectName(QStringLiteral("InteractiveJudgeSecondary"));
     m_clearButton->setMinimumSize(92, 36);
     m_stopButton->setEnabled(false);
@@ -41476,35 +46538,41 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
     QVBoxLayout *resultLayout = new QVBoxLayout(result);
     resultLayout->setContentsMargins(13, 12, 13, 12);
     resultLayout->setSpacing(5);
-    m_verdict = new QLabel(tr("准备就绪"), result);
+    m_verdict = new fluent::textfields::Label(tr("准备就绪"), result);
     m_verdict->setObjectName(QStringLiteral("InteractiveJudgeVerdict"));
-    m_details = new QLabel(tr("选择程序及交互器，然后开始检查"), result);
+    m_details = new fluent::textfields::Label(tr("选择程序及交互器，然后开始检查"), result);
     m_details->setObjectName(QStringLiteral("InteractiveJudgeDetails"));
     m_details->setWordWrap(true);
-    m_caseStatus = new QLabel(tr("尚未运行"), result);
+    m_caseStatus = new fluent::textfields::Label(tr("尚未运行"), result);
     m_caseStatus->setObjectName(QStringLiteral("InteractiveJudgeCaseStatus"));
-    m_progress = new QProgressBar(result);
+    m_progress = new fluent::status_info::ProgressBar(result);
     m_progress->setRange(0, 1);
     m_progress->setValue(0);
-    m_progress->setTextVisible(true);
+    m_progress->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     resultLayout->addWidget(m_verdict);
     resultLayout->addWidget(m_details);
-    resultLayout->addWidget(m_caseStatus);
+    auto *caseRow = new QHBoxLayout;
+    caseRow->addWidget(m_caseStatus, 1);
+    m_casePercent = new fluent::textfields::Label(QStringLiteral("0%"), result);
+    caseRow->addWidget(m_casePercent);
+    resultLayout->addLayout(caseRow);
     resultLayout->addWidget(m_progress);
     layout->addWidget(result);
 
-    QLabel *transcriptLabel = new QLabel(tr("交互记录与诊断"), page);
+    QLabel *transcriptLabel = new fluent::textfields::Label(tr("交互记录与诊断"), page);
     transcriptLabel->setObjectName(QStringLiteral("InteractiveJudgeSectionTitle"));
     layout->addWidget(transcriptLabel);
-    m_transcript = new QPlainTextEdit(page);
-    m_transcript->setReadOnly(true);
-    m_transcript->setLineWrapMode(QPlainTextEdit::NoWrap);
-    m_transcript->setMinimumHeight(230);
+    QWidget *transcriptPanel = createIDEFluentLog(page, m_transcript);
+    transcriptPanel->setAccessibleName(transcriptLabel->text());
+    transcriptPanel->setMinimumHeight(230);
     m_transcript->document()->setMaximumBlockCount(1600);
-    m_transcript->setFont(QFont(QStringLiteral("Consolas"), 10));
-    layout->addWidget(m_transcript);
+    const QFont transcriptFont(QStringLiteral("Consolas"), 10);
+    m_transcript->setFont(transcriptFont);
+    m_transcript->document()->setDefaultFont(transcriptFont);
+    styleIDEFluentScrollBars(scrollArea);
+    layout->addWidget(transcriptPanel);
 
-    m_information = new QLabel(tr("提示：交互器 stdout → 选手 stdin；选手 stdout → 交互器 stdin。请确保每次输出后刷新缓冲区（flush）。不支持函数调用式交互题。"), page);
+    m_information = new fluent::textfields::Label(tr("提示：交互器 stdout → 选手 stdin；选手 stdout → 交互器 stdin。请确保每次输出后刷新缓冲区（flush）。不支持函数调用式交互题。"), page);
     m_information->setObjectName(QStringLiteral("InteractiveJudgeInformation"));
     m_information->setWordWrap(true);
     layout->addWidget(m_information);
@@ -41531,12 +46599,12 @@ InteractiveJudgeWidget::InteractiveJudgeWidget(CompilerIDE *ide, QWidget *parent
     argumentsLabel->setVisible(customArguments);
     m_arguments->setVisible(customArguments);
     m_arguments->setEnabled(customArguments);
-    connect(m_startButton, &QPushButton::clicked, this, &InteractiveJudgeWidget::startChecking);
-    connect(m_stopButton, &QPushButton::clicked, this, [this]()
+    connect(m_startButton, &fluent::basicinput::Button::clicked, this, &InteractiveJudgeWidget::startChecking);
+    connect(m_stopButton, &fluent::basicinput::Button::clicked, this, [this]()
             {
                 finishChecking(tr("已停止"), tr("用户主动结束检查"), true);
             });
-    connect(m_clearButton, &QPushButton::clicked, this, [this]()
+    connect(m_clearButton, &fluent::basicinput::Button::clicked, this, [this]()
             {
                 m_transcript->clear();
                 m_pendingTranscript.clear();
@@ -41598,7 +46666,19 @@ void InteractiveJudgeWidget::setTheme(ThemeMode mode)
     const QString subtle = dark ? QStringLiteral("#A7B2C5") : eye ? QStringLiteral("#746951") : QStringLiteral("#637084");
     const QString border = dark ? QStringLiteral("#424751") : eye ? QStringLiteral("#D2C29D") : QStringLiteral("#DDE4ED");
     const QString accent = eye ? QStringLiteral("#5D8051") : QStringLiteral("#3079DD");
+#if 0
     const QString accentHover = eye ? QStringLiteral("#4A6B40") : QStringLiteral("#2567C4");
+                      "QLineEdit { color: %4; background: %1; border: 1px solid %6; border-radius: 6px; padding: 5px 7px; min-height: 22px; selection-background-color: %7; }"
+                      "QLineEdit:focus { border: 1px solid %7; }"
+                      "QLineEdit:disabled { color: %5; }"
+                      "QPushButton { padding: 7px 8px; min-height: 23px; border-radius: 6px; border: 1px solid %6; color: %4; background: %2; }"
+                      "QPushButton:hover { background: %3; border-color: %7; }"
+                      "QPushButton:disabled { color: %5; border-color: %6; }"
+                      "QPushButton#InteractiveJudgePrimary { background: %7; color: #FFFFFF; border: 1px solid %7; font-weight: bold; }"
+                      "QPushButton#InteractiveJudgePrimary:hover { background: %8; }"
+                      "QProgressBar { color: %4; background: %9; border: 1px solid %6; border-radius: 5px; text-align: center; min-height: 14px; }"
+                      "QProgressBar::chunk { background: %7; border-radius: 4px; }"
+#endif
     const QString console = dark ? QStringLiteral("#17191E") : eye ? QStringLiteral("#FCF4DE") : QStringLiteral("#F9FBFE");
 
     setStyleSheet(QStringLiteral(
@@ -41611,9 +46691,6 @@ void InteractiveJudgeWidget::setTheme(ThemeMode mode)
                       "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }"
                       "QLabel { color: %4; background: transparent; }"
                       "QLabel#InteractiveJudgeOptionLabel { color: %5; font-weight: 600; }"
-                      "QLineEdit { color: %4; background: %1; border: 1px solid %6; border-radius: 6px; padding: 5px 7px; min-height: 22px; selection-background-color: %7; }"
-                      "QLineEdit:focus { border: 1px solid %7; }"
-                      "QLineEdit:disabled { color: %5; }"
                       "QWidget#InteractiveJudgeTimeLimitEditor { background: %1; border: 1px solid %6; border-radius: 7px; }"
                       "QWidget#InteractiveJudgeTimeLimitEditor:hover { border-color: %5; }"
                       "QSpinBox#InteractiveJudgeTimeLimitSpin { background: transparent; color: %4; border: none; padding: 4px 8px; selection-background-color: %7; }"
@@ -41623,24 +46700,22 @@ void InteractiveJudgeWidget::setTheme(ThemeMode mode)
                       "QToolButton#InteractiveJudgeTimeLimitUp:hover, QToolButton#InteractiveJudgeTimeLimitDown:hover { background: %3; }"
                       "QToolButton#InteractiveJudgeTimeLimitUp:pressed, QToolButton#InteractiveJudgeTimeLimitDown:pressed { background: %6; }"
                       "QWidget#InteractiveJudgeTimeLimitEditor:disabled, QSpinBox#InteractiveJudgeTimeLimitSpin:disabled, QToolButton#InteractiveJudgeTimeLimitUp:disabled, QToolButton#InteractiveJudgeTimeLimitDown:disabled { color: %5; }"
-                      "QPushButton { padding: 7px 8px; min-height: 23px; border-radius: 6px; border: 1px solid %6; color: %4; background: %2; }"
-                      "QPushButton:hover { background: %3; border-color: %7; }"
-                      "QPushButton:disabled { color: %5; border-color: %6; }"
-                      "QPushButton#InteractiveJudgePrimary { background: %7; color: #FFFFFF; border: 1px solid %7; font-weight: bold; }"
-                      "QPushButton#InteractiveJudgePrimary:hover { background: %8; }"
                       "QFrame#InteractiveJudgeResult { background: %2; border: 1px solid %6; border-radius: 9px; }"
                       "QLabel#InteractiveJudgeVerdict { color: %4; font-size: 17px; font-weight: bold; }"
                       "QLabel#InteractiveJudgeDetails, QLabel#InteractiveJudgeCaseStatus, QLabel#InteractiveJudgeInformation { color: %5; }"
                       "QLabel#InteractiveJudgeSectionTitle { color: %4; font-size: 12px; font-weight: bold; }"
-                      "QPlainTextEdit { color: %4; background: %9; border: 1px solid %6; border-radius: 8px; padding: 7px; selection-background-color: %7; }"
-                      "QProgressBar { color: %4; background: %9; border: 1px solid %6; border-radius: 5px; text-align: center; min-height: 14px; }"
-                      "QProgressBar::chunk { background: %7; border-radius: 4px; }"
+                      "QPlainTextEdit { color: %4; background: %8; border: 1px solid %6; border-radius: 8px; padding: 7px; selection-background-color: %7; }"
                       "QScrollArea { background: %1; border: none; }"
                       "QScrollBar:vertical { background: %1; width: 9px; }"
                       "QScrollBar::handle:vertical { background: %6; min-height: 22px; border-radius: 4px; }"
                       "QScrollBar:horizontal { background: %1; height: 9px; }"
                       "QScrollBar::handle:horizontal { background: %6; min-width: 22px; border-radius: 4px; }" )
-                      .arg(background, surface, panel, foreground, subtle, border, accent, accentHover, console));
+                      .arg(background, surface, panel, foreground, subtle, border, accent, console));
+    applySnippetThemeOverrides(this, mode);
+    for (auto *edit : findChildren<fluent::textfields::LineEdit *>())
+    {
+        updateFluentSearchClearIcon(edit);
+    }
     setResult(m_verdict->text(), m_details->text());
 }
 
@@ -41771,6 +46846,10 @@ bool InteractiveJudgeWidget::prepareCases(QString &error)
 
 void InteractiveJudgeWidget::startChecking()
 {
+    if (!isEnabled())
+    {
+        return;
+    }
     if (m_phase == Phase::Compiling || m_phase == Phase::Preparing ||
         m_phase == Phase::Starting || m_phase == Phase::Running)
     {
@@ -41808,6 +46887,7 @@ void InteractiveJudgeWidget::startChecking()
         return;
     }
 
+    m_casePercent->setText(QStringLiteral("0%"));
     m_progress->setRange(0, m_cases.size());
     m_progress->setValue(0);
     m_startButton->setEnabled(false);
@@ -42277,6 +47357,10 @@ void InteractiveJudgeWidget::completeCase(const QString &verdict, const QString 
         }
     }
     m_progress->setValue(m_caseIndex + 1);
+    if (!m_cases.isEmpty())
+    {
+        m_casePercent->setText(QString::number((m_caseIndex + 1) * 100LL / m_cases.size()) + QLatin1Char('%'));
+    }
     m_caseStatus->setText(tr("已完成 %1/%2 · 已通过 %3")
                               .arg(m_caseIndex + 1).arg(m_cases.size()).arg(m_passed));
     flushTranscript();
@@ -42803,6 +47887,10 @@ void CheckerWidget::onBrowseData()
 
 void CheckerWidget::onStartClicked()
 {
+    if (!isEnabled())
+    {
+        return;
+    }
     QString stdPath = stdPathEdit->text().trimmed();
     QString solPath = solPathEdit->text().trimmed();
     QString dataPath = dataPathEdit->text().trimmed();
@@ -44222,7 +49310,16 @@ int main(int argc, char *argv[])
         LocalFree(wideArgv);
     }
 #endif
+    fluent::prepareHighDpiApplication();
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, false);
     QApplication app(argc, argv);
+    ColorDialogChineseTranslator colorDialogTranslator;
+    app.installTranslator(&colorDialogTranslator);
+    fluent::initializeResources();
+    FluentTitleBarThemeController titleBarThemeController;
+    app.installEventFilter(&titleBarThemeController);
+    IDEFluentClearButtonWatcher clearButtonWatcher;
+    app.installEventFilter(&clearButtonWatcher);
     QApplication::setOrganizationName("CompilerIDE");
     QApplication::setApplicationName("Compiler IDE " + IDE_VERSION);
     QApplication::setApplicationVersion(IDE_VERSION);
@@ -44233,7 +49330,7 @@ int main(int argc, char *argv[])
 
     QQuickStyle::setStyle("Fusion");
     QSettings settings("CompilerIDE", "Compiler IDE 2.8.6");
-    bool enableSplash = settings.value("enableSplash", false).toBool();
+    settings.remove("enableSplash");
     bool enableWelcome = settings.value("enableWelcome", true).toBool();
 
     const QStringList startupFiles = QCoreApplication::arguments().mid(1);
@@ -44291,118 +49388,56 @@ int main(int argc, char *argv[])
     }
     else
     {
-        if (enableSplash)
-        {
-            SplashScreen *splash = new SplashScreen();
-            splash->showWithAnimation();
-            QObject::connect(splash, &SplashScreen::hidden, [splash, ide, enableWelcome]()
-                            {
-                                splash->deleteLater();
-                                QApplication::restoreOverrideCursor();
-                                QApplication::setOverrideCursor(Qt::ArrowCursor);
-                                QApplication::restoreOverrideCursor();
+        QApplication::restoreOverrideCursor();
+        QApplication::setOverrideCursor(Qt::ArrowCursor);
+        QApplication::restoreOverrideCursor();
 
-                                if (enableWelcome)
-                                {
-                                    WelcomeDialog welcomeDialog;
-                                    if (welcomeDialog.exec() == QDialog::Accepted)
-                                    {
-                                        QString selectedFile = welcomeDialog.getSelectedFile();
-                                        ide->refreshRecentFiles();
-                                        ide->showMaximized();
-                                        ide->show();
-                                        ide->raise();
-                                        ide->activateWindow();
-                                        ide->setCursor(Qt::ArrowCursor);
-                                        if (selectedFile == "__NEW_FILE__")
-                                        {
-                                            const int selectedType = welcomeDialog.getSelectedNewFileType();
-                                            if (selectedType >= static_cast<int>(NewFileDialog::NormalCpp) &&
-                                                selectedType <= static_cast<int>(NewFileDialog::MarkdownFile))
-                                            {
-                                                ide->createNewFile(static_cast<NewFileDialog::FileType>(selectedType));
-                                            }
-                                        }
-                                        else if (!selectedFile.isEmpty())
-                                        {
-                                            ide->loadFile(selectedFile);
-                                        }
-                                        QTimer::singleShot(500, ide, [ide]()
-                                                            {
-                                                                ide->autoCheckForUpdates();
-                                                            });
-                                    }
-                                    else
-                                    {
-                                        QApplication::quit();
-                                    }
-                                }
-                                else
-                                {
-                                    ide->showMaximized();
-                                    ide->show();
-                                    ide->raise();
-                                    ide->activateWindow();
-                                    QTimer::singleShot(500, ide, [ide]()
-                                                        {
-                                                            ide->autoCheckForUpdates();
-                                                        });
-                                }
-                            });
-        }
-        else
+        if (enableWelcome)
         {
-            QApplication::restoreOverrideCursor();
-            QApplication::setOverrideCursor(Qt::ArrowCursor);
-            QApplication::restoreOverrideCursor();
-
-            if (enableWelcome)
+            WelcomeDialog welcomeDialog;
+            if (welcomeDialog.exec() == QDialog::Accepted)
             {
-                WelcomeDialog welcomeDialog;
-                if (welcomeDialog.exec() == QDialog::Accepted)
-                {
-                    QString selectedFile = welcomeDialog.getSelectedFile();
-                    ide->refreshRecentFiles();
-                    ide->showMaximized();
-                    ide->show();
-                    ide->raise();
-                    ide->activateWindow();
-                    ide->setCursor(Qt::ArrowCursor);
-                    if (selectedFile == "__NEW_FILE__")
-                    {
-                        const int selectedType = welcomeDialog.getSelectedNewFileType();
-                        if (selectedType >= static_cast<int>(NewFileDialog::NormalCpp) &&
-                            selectedType <= static_cast<int>(NewFileDialog::MarkdownFile))
-                        {
-                            ide->createNewFile(static_cast<NewFileDialog::FileType>(selectedType));
-                        }
-                    }
-                    else if (!selectedFile.isEmpty())
-                    {
-                        ide->loadFile(selectedFile);
-                    }
-                    QTimer::singleShot(500, ide, [ide]()
-                                        {
-                                            ide->autoCheckForUpdates();
-                                        });
-                }
-                else
-                {
-                    delete ide;
-                    return 0;
-                }
-            }
-            else
-            {
+                QString selectedFile = welcomeDialog.getSelectedFile();
+                ide->refreshRecentFiles();
                 ide->showMaximized();
                 ide->show();
                 ide->raise();
                 ide->activateWindow();
+                ide->setCursor(Qt::ArrowCursor);
+                if (selectedFile == "__NEW_FILE__")
+                {
+                    const int selectedType = welcomeDialog.getSelectedNewFileType();
+                    if (selectedType >= static_cast<int>(NewFileDialog::NormalCpp) &&
+                        selectedType <= static_cast<int>(NewFileDialog::MarkdownFile))
+                    {
+                        ide->createNewFile(static_cast<NewFileDialog::FileType>(selectedType));
+                    }
+                }
+                else if (!selectedFile.isEmpty())
+                {
+                    ide->loadFile(selectedFile);
+                }
                 QTimer::singleShot(500, ide, [ide]()
                                     {
                                         ide->autoCheckForUpdates();
                                     });
             }
+            else
+            {
+                delete ide;
+                return 0;
+            }
+        }
+        else
+        {
+            ide->showMaximized();
+            ide->show();
+            ide->raise();
+            ide->activateWindow();
+            QTimer::singleShot(500, ide, [ide]()
+                                {
+                                    ide->autoCheckForUpdates();
+                                });
         }
     }
 
